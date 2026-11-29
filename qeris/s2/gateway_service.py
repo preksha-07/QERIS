@@ -39,6 +39,7 @@ from qeris.s2.config import (
     SecurityMode,
     SensitivityTier,
 )
+from qeris.s2.crypto_adapter import establish_session, perform_kem_exchange
 from qeris.s2.crypto_engine import (
     MessageEnvelope,
     derive_session_key,
@@ -154,6 +155,13 @@ class ConfigUpdateRequest(BaseModel):
     rate_limit_refill_rate: Optional[float] = None
     rate_limit_enabled: Optional[bool] = None
     cloud_queue_max_size: Optional[int] = None
+
+
+class CryptoDemoRequest(BaseModel):
+    device_id: str = Field(default="device_001", description="Ingress device identifier")
+    flow_id: str = Field(default="flow_critical_01", description="Flow identifier")
+    requested_mode: str = Field(default="PQC", description="Requested cryptographic mode")
+    message: str = Field(default="QERIS Security Payload", description="Plaintext message payload")
 
 
 # ---------------------------------------------------------------------------
@@ -655,6 +663,7 @@ def create_gateway_app(
     # -----------------------------------------------------------------------
 
     @app.post("/check-flow")
+    @app.post("/api/v1/check-flow")
     def check_flow(req: CheckFlowRequest, response: Response):
         """
         Backward-compatible and UI integration endpoint.
@@ -1246,6 +1255,81 @@ def create_gateway_app(
             "config_digest": app.state.config.compute_digest(),
         }
 
+    @app.post("/crypto-demo")
+    @app.post("/api/v1/crypto-demo")
+    def crypto_demo(req: CryptoDemoRequest):
+        """
+        Interactive Playground & demonstration endpoint executing authentic
+        cryptographic primitives (Classical X25519, Hybrid, or ML-KEM-512 with AES-256-GCM).
+        """
+        active = _policy_store.get_active_policy()
+        pv = active.policy.policy_version if active else 1
+        sens = "CRITICAL"
+        if active and req.flow_id in active.policy.policies:
+            sens = active.policy.policies[req.flow_id].sensitivity.value
+
+        session_key, hid = perform_kem_exchange(
+            mode=req.requested_mode,
+            device_id=req.device_id,
+            flow_id=req.flow_id,
+            sensitivity=sens,
+            policy_version=pv,
+        )
+        crypto_sess = establish_session(
+            device_id=req.device_id,
+            flow_id=req.flow_id,
+            sensitivity=sens,
+            policy_version=pv,
+            session_key=session_key,
+            mode=req.requested_mode,
+        )
+        msg_bytes = req.message.encode("utf-8")
+        ciphertext = crypto_sess.encrypt(msg_bytes)
+        decrypted = crypto_sess.decrypt(ciphertext)
+
+        mode_upper = req.requested_mode.upper()
+        if mode_upper == "CLASSICAL":
+            alg_name = "CLASSICAL (X25519) + AES-256-GCM"
+        elif mode_upper == "HYBRID":
+            alg_name = "HYBRID (X25519 + ML-KEM-768) + AES-256-GCM"
+        else:
+            alg_name = "PQC (ML-KEM-512) + AES-256-GCM"
+
+        return {
+            "status": "SUCCESS",
+            "ciphertext_hex": ciphertext.hex(),
+            "kem_encapsulated_key_hex": hid,
+            "decrypted_message": decrypted.decode("utf-8", errors="replace"),
+            "algorithm": alg_name,
+            "crypto_status": "SECURE",
+        }
+
+    @app.get("/security-events")
+    @app.get("/api/v1/admin/security-events")
+    def get_security_events(limit: int = Query(50, ge=1, le=500)):
+        """
+        Security violations and downgrade block events extracted from audit logs.
+        """
+        logs = _audit_logger.read_logs(limit=limit)
+        events = []
+        for l in logs:
+            dec = l.get("decision", "")
+            if dec in ("REJECT", "FLOOR_UNREACHABLE", "BLOCKED", "QUARANTINED", "DOWNGRADE_BLOCKED"):
+                events.append({
+                    "id": l.get("event_id") or f"sec-{len(events)}",
+                    "timestamp": l.get("timestamp_iso") or l.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(l.get("ts", time.time()))),
+                    "type": "FLOOR_UNREACHABLE" if dec == "FLOOR_UNREACHABLE" else "DOWNGRADE_BLOCKED",
+                    "flow_id": l.get("flow_id", "unknown"),
+                    "device_id": l.get("device_id", "unknown"),
+                    "sensitivity": l.get("sensitivity"),
+                    "required_mode": l.get("minimum_mode"),
+                    "requested_mode": l.get("requested_mode"),
+                    "decision": dec,
+                    "reason": l.get("reason", "Security floor or policy constraint violation"),
+                    "s3_verdict": (l.get("details") or {}).get("s3_verdict") if isinstance(l.get("details"), dict) else None,
+                })
+        return {"count": len(events), "events": events}
+
     @app.get("/health")
     @app.get("/api/v1/gateway/health")
     def gateway_health():
@@ -1260,6 +1344,9 @@ def create_gateway_app(
     @app.get("/api/v1/gateway/status")
     def gateway_status():
         active = _policy_store.get_active_policy()
+        dev_count = len(_registry.list_devices()) if _registry else 0
+        flow_count = len(active.policy.policies) if (active and hasattr(active.policy, "policies")) else 0
+        auth_id = active.policy.authority_id if active else DEFAULT_AUTHORITY_ID
         return {
             "status": "ONLINE",
             "service": "QERIS Security Gateway",
@@ -1269,9 +1356,12 @@ def create_gateway_app(
             "policy_installed": active is not None,
             "active_policy_version": active.policy.policy_version if active else None,
             "active_policy_digest": active.policy_digest if active else None,
+            "authority_id": auth_id,
             "active_sessions_count": len(_session_mgr.list_active_sessions()),
             "cloud_queue_size": _cloud_client.queue_size,
             "cloud_dropped_count": _cloud_client.dropped_count,
+            "registered_devices_count": dev_count,
+            "verified_flows_count": flow_count,
         }
 
     return app

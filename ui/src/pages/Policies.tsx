@@ -93,6 +93,13 @@ export const Policies: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
+                {policies.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No active policies installed. Ensure backend is running and policy is installed.
+                    </td>
+                  </tr>
+                )}
                 {policies.map((policy) => (
                   <tr key={policy.flow_id}>
                     <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>

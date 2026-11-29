@@ -13,19 +13,13 @@ import type {
   BaselineConfig,
 } from '../types/qeris';
 
-import {
-  mockAuditLogs,
-  mockDevices,
-  mockPolicies,
-  mockSecurityEvents,
-} from '../data/mockData';
-
 const env = (import.meta as unknown as { env: Record<string, string | undefined> }).env;
 
 export const API_BASE_URL = env?.VITE_API_BASE_URL ?? 'http://localhost:8000';
 export const CLOUD_BASE_URL = env?.VITE_CLOUD_URL ?? 'http://localhost:8001';
 
-let activeAdminApiKey: string = env?.VITE_ADMIN_API_KEY ?? '';
+// Default to development key for local evaluation, configurable via VITE_ADMIN_API_KEY
+let activeAdminApiKey: string = env?.VITE_ADMIN_API_KEY ?? 'qeris-admin-dev-key';
 
 export function setAdminApiKey(key: string): void {
   activeAdminApiKey = key.trim();
@@ -70,33 +64,34 @@ export async function getGatewayStatus(): Promise<GatewayStatus> {
         checked_at: new Date().toISOString(),
         service: data.service ?? 'qeris-gateway',
         baseline_mode: data.baseline_mode ?? 'B0_PROPOSED',
-        policy_installed: data.policy_installed ?? true,
+        policy_installed: data.policy_installed ?? false,
         active_policy_version: data.active_policy_version ?? 1,
         active_policy_digest: data.active_policy_digest ?? '',
         authority_id: data.authority_id ?? 'AUTH-QERIS-ROOT-01',
         cloud_queue_size: data.cloud_queue_size ?? 0,
         cloud_dropped_count: data.cloud_dropped_count ?? 0,
         active_sessions_count: data.active_sessions_count ?? 0,
-        verified_flows_count: data.verified_flows_count ?? 4,
-        registered_devices_count: data.registered_devices_count ?? 4,
+        verified_flows_count: data.verified_flows_count ?? 0,
+        registered_devices_count: data.registered_devices_count ?? 0,
       };
     }
   } catch {
-    // try fallback health check
+    // Fallback health check
     try {
       const res = await fetchWithTimeout(`${API_BASE_URL}/health`);
       if (res.ok) {
+        const data = await res.json();
         return {
           online: true,
           checked_at: new Date().toISOString(),
-          service: 'qeris-gateway',
-          baseline_mode: 'B0_PROPOSED',
-          policy_installed: true,
+          service: data.service ?? 'qeris-gateway',
+          baseline_mode: data.baseline_mode ?? 'B0_PROPOSED',
+          policy_installed: data.policy_installed ?? false,
           active_policy_version: 1,
         };
       }
     } catch {
-      // offline
+      // Offline
     }
   }
 
@@ -107,7 +102,7 @@ export async function getGatewayStatus(): Promise<GatewayStatus> {
 }
 
 export async function checkFlow(req: FlowRequest): Promise<FlowResponse> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/check-flow`, {
+  const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/check-flow`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -119,10 +114,12 @@ export async function checkFlow(req: FlowRequest): Promise<FlowResponse> {
     }),
   });
 
-  if (!res.ok) {
-    throw new Error(`Gateway returned HTTP ${res.status}`);
+  // Gateway returns HTTP 200 for ALLOW and HTTP 403 for REJECT / FLOOR_UNREACHABLE
+  if (res.status === 200 || res.status === 403) {
+    return await res.json();
   }
-  return await res.json();
+
+  throw new Error(`Gateway returned unexpected HTTP ${res.status}`);
 }
 
 export async function executeCryptoDemo(
@@ -131,7 +128,7 @@ export async function executeCryptoDemo(
   mode: string,
   message: string
 ): Promise<TransmissionResult> {
-  // First evaluate flow
+  // First evaluate flow authorization against security floor
   const flowResult = await checkFlow({
     device_id: deviceId,
     flow_id: flowId,
@@ -142,7 +139,7 @@ export async function executeCryptoDemo(
 
   if (flowResult.decision === 'ALLOW') {
     try {
-      const res = await fetchWithTimeout(`${API_BASE_URL}/crypto-demo`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/crypto-demo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -158,12 +155,19 @@ export async function executeCryptoDemo(
           ciphertext_hex: data.ciphertext_hex ?? null,
           kem_encapsulated_key_hex: data.kem_encapsulated_key_hex ?? null,
           decrypted_message: data.decrypted_message ?? message,
-          algorithm: data.algorithm ?? 'ML-KEM-512 + AES-GCM',
-          crypto_status: 'SECURE',
+          algorithm: data.algorithm ?? `${mode} + AES-256-GCM`,
+          crypto_status: data.crypto_status ?? 'SECURE',
         };
       }
-    } catch {
-      // Demo endpoint not reachable or simulated
+    } catch (err) {
+      console.warn('Crypto demo execution call failed:', err);
+      cryptoResult = {
+        ciphertext_hex: null,
+        kem_encapsulated_key_hex: null,
+        decrypted_message: null,
+        algorithm: `${mode} + AES-256-GCM`,
+        crypto_status: 'UNAVAILABLE',
+      };
     }
   }
 
@@ -177,10 +181,13 @@ export async function executeCryptoDemo(
 
 export async function getDevices(): Promise<Device[]> {
   try {
-    const res = await fetchWithTimeout(`${API_BASE_URL}/devices`);
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/admin/devices`, {
+      headers: getAuthHeaders(),
+    });
     if (res.ok) {
       const data = await res.json();
-      return (data.devices || data).map((d: any) => ({
+      const list = data.devices || (Array.isArray(data) ? data : []);
+      return list.map((d: any) => ({
         device_id: d.device_id,
         supported_modes: d.supported_modes || ['CLASSICAL', 'HYBRID', 'PQC'],
         supported_profiles: d.supported_security_profiles || d.supported_profiles || [],
@@ -190,84 +197,139 @@ export async function getDevices(): Promise<Device[]> {
         quarantined: !!d.quarantined,
       }));
     }
-  } catch {
-    // fallback to mock with indicator
+    if (res.status === 401 || res.status === 403) {
+      console.warn(`Admin access rejected (HTTP ${res.status}). Verify VITE_ADMIN_API_KEY.`);
+    }
+  } catch (err) {
+    console.warn('Unable to reach /api/v1/admin/devices:', err);
   }
-  return mockDevices;
+  return [];
 }
 
 export async function getPolicies(): Promise<Policy[]> {
   try {
-    const res = await fetchWithTimeout(`${API_BASE_URL}/policies`);
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/admin/policy`, {
+      headers: getAuthHeaders(),
+    });
     if (res.ok) {
       const data = await res.json();
-      return (data.policies || data).map((p: any) => ({
-        flow_id: p.flow_id,
-        sensitivity: p.sensitivity,
-        minimum_mode: p.minimum_mode,
-        policy_version: p.policy_version || 1,
-        authority_id: p.authority_id || 'AUTH-QERIS-ROOT-01',
-        approved_profiles: p.approved_security_profiles || [],
-        signature_verified: true,
-      }));
+      const authId = data.authority_id || 'AUTH-QERIS-ROOT-01';
+      const polVersion = data.policy_version || 1;
+
+      // Handle flows object map returned by gateway
+      if (data.flows && typeof data.flows === 'object') {
+        return Object.values(data.flows).map((p: any) => ({
+          flow_id: p.flow_id,
+          sensitivity: p.sensitivity,
+          minimum_mode: p.minimum_mode,
+          policy_version: polVersion,
+          authority_id: authId,
+          approved_profiles: p.approved_security_profiles || [],
+          signature_verified: true,
+        }));
+      }
+
+      if (Array.isArray(data.policies)) {
+        return data.policies.map((p: any) => ({
+          flow_id: p.flow_id,
+          sensitivity: p.sensitivity,
+          minimum_mode: p.minimum_mode,
+          policy_version: p.policy_version || polVersion,
+          authority_id: p.authority_id || authId,
+          approved_profiles: p.approved_security_profiles || [],
+          signature_verified: true,
+        }));
+      }
     }
-  } catch {
-    // fallback
+    if (res.status === 401 || res.status === 403) {
+      console.warn(`Admin access rejected (HTTP ${res.status}). Verify VITE_ADMIN_API_KEY.`);
+    }
+  } catch (err) {
+    console.warn('Unable to reach /api/v1/admin/policy:', err);
   }
-  return mockPolicies;
+  return [];
 }
 
 export async function getAuditLogs(): Promise<AuditLog[]> {
   try {
-    const res = await fetchWithTimeout(`${API_BASE_URL}/audit-logs`);
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/admin/audit-logs`, {
+      headers: getAuthHeaders(),
+    });
     if (res.ok) {
       const data = await res.json();
-      return (data.logs || data).map((l: any, i: number) => ({
+      const rawLogs = data.logs || (Array.isArray(data) ? data : []);
+      return rawLogs.map((l: any, i: number) => ({
         id: l.event_id || `audit-${i}`,
         event_id: l.event_id || `EVT-${i}`,
         timestamp: l.timestamp_iso || l.timestamp || new Date(l.ts ? l.ts * 1000 : Date.now()).toISOString(),
-        device_id: l.device_id,
-        flow_id: l.flow_id,
+        device_id: l.device_id || 'unknown',
+        flow_id: l.flow_id || '*',
         sensitivity: l.sensitivity ?? null,
         minimum_mode: l.minimum_mode ?? null,
-        requested_mode: l.requested_mode,
+        requested_mode: l.requested_mode ?? 'UNKNOWN',
         policy_version: l.policy_version ?? 1,
-        decision: l.decision,
+        decision: l.decision ?? 'UNKNOWN',
         reason: l.reason || '',
-        s3_verdict: l.s3_verdict,
-        recovery_action: l.recovery_action,
-        cause_label: l.cause_label,
+        s3_verdict: l.s3_verdict ?? l.details?.s3_verdict ?? null,
+        recovery_action: l.recovery_action ?? l.details?.recovery_action ?? null,
+        cause_label: l.cause_label ?? l.details?.cause_label ?? null,
       }));
     }
-  } catch {
-    // fallback
+    if (res.status === 401 || res.status === 403) {
+      console.warn(`Admin access rejected (HTTP ${res.status}). Verify VITE_ADMIN_API_KEY.`);
+    }
+  } catch (err) {
+    console.warn('Unable to reach /api/v1/admin/audit-logs:', err);
   }
-  return mockAuditLogs;
+  return [];
 }
 
 export async function getSecurityEvents(): Promise<SecurityEvent[]> {
   try {
-    const res = await fetchWithTimeout(`${API_BASE_URL}/security-events`);
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/v1/admin/security-events`, {
+      headers: getAuthHeaders(),
+    });
     if (res.ok) {
       const data = await res.json();
-      return (data.events || data).map((e: any, i: number) => ({
-        id: e.event_id || `sec-${i}`,
-        timestamp: e.timestamp_iso || e.timestamp || new Date().toISOString(),
-        type: e.decision === 'FLOOR_UNREACHABLE' ? 'FLOOR_UNREACHABLE' : 'DOWNGRADE_BLOCKED',
-        flow_id: e.flow_id,
-        device_id: e.device_id,
+      const events = data.events || (Array.isArray(data) ? data : []);
+      return events.map((e: any, i: number) => ({
+        id: e.id || e.event_id || `sec-${i}`,
+        timestamp: e.timestamp || e.timestamp_iso || new Date().toISOString(),
+        type: e.type || (e.decision === 'FLOOR_UNREACHABLE' ? 'FLOOR_UNREACHABLE' : 'DOWNGRADE_BLOCKED'),
+        flow_id: e.flow_id || 'unknown',
+        device_id: e.device_id || 'unknown',
         sensitivity: e.sensitivity ?? null,
-        required_mode: e.minimum_mode ?? null,
-        requested_mode: e.requested_mode,
-        decision: e.decision,
-        reason: e.reason || '',
-        s3_verdict: e.s3_verdict,
+        required_mode: e.required_mode ?? e.minimum_mode ?? null,
+        requested_mode: e.requested_mode ?? 'UNKNOWN',
+        decision: e.decision ?? 'REJECT',
+        reason: e.reason || 'Security floor violation',
+        s3_verdict: e.s3_verdict ?? null,
       }));
     }
   } catch {
-    // fallback
+    // If dedicated security-events endpoint is unreachable, derive directly from live audit logs
+    try {
+      const logs = await getAuditLogs();
+      return logs
+        .filter((l) => ['REJECT', 'FLOOR_UNREACHABLE', 'BLOCKED', 'QUARANTINED', 'DOWNGRADE_BLOCKED'].includes(l.decision))
+        .map((l, i) => ({
+          id: l.event_id || `sec-${i}`,
+          timestamp: l.timestamp || new Date().toISOString(),
+          type: l.decision === 'FLOOR_UNREACHABLE' ? 'FLOOR_UNREACHABLE' : 'DOWNGRADE_BLOCKED',
+          flow_id: l.flow_id,
+          device_id: l.device_id,
+          sensitivity: l.sensitivity,
+          required_mode: l.minimum_mode,
+          requested_mode: l.requested_mode,
+          decision: l.decision,
+          reason: l.reason,
+          s3_verdict: l.s3_verdict,
+        }));
+    } catch {
+      // Offline
+    }
   }
-  return mockSecurityEvents;
+  return [];
 }
 
 export async function getCloudStats(): Promise<CloudStats> {
@@ -286,7 +348,7 @@ export async function getCloudStats(): Promise<CloudStats> {
       };
     }
   } catch {
-    // Cloud offline or mock
+    // Cloud offline
   }
 
   return {
@@ -308,7 +370,7 @@ export async function getCloudRecords(): Promise<CloudRecord[]> {
       return data.records ?? [];
     }
   } catch {
-    // offline
+    // Offline
   }
   return [];
 }
@@ -322,7 +384,7 @@ export async function getBaselineMode(): Promise<BaselineConfig> {
       return await res.json();
     }
   } catch {
-    // fallback
+    // Offline
   }
   return {
     baseline_mode: 'B0_PROPOSED',

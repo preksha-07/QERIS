@@ -60,6 +60,13 @@ export const Devices: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
+                {devices.length === 0 && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No registered devices returned from gateway. Verify backend is running on port 8000.
+                    </td>
+                  </tr>
+                )}
                 {devices.map((device) => {
                   const isEsp32 = device.device_id.includes('esp32');
                   const isNordic = device.device_id.includes('nordic');
@@ -135,6 +142,13 @@ export const Devices: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
+                {devices.length === 0 && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No registered devices returned from gateway. Verify backend is running on port 8000.
+                    </td>
+                  </tr>
+                )}
                 {devices.map((device) => {
                   const hasPqc = device.supported_modes.includes('PQC');
                   const hasHybrid = device.supported_modes.includes('HYBRID');

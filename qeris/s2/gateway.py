@@ -161,11 +161,17 @@ if _policy_store.get_active_policy() is None:
     _default_envelope = sign_policy_document(_default_doc, _authority_priv_pem)
     _policy_store.install_policy(_default_envelope, _trusted_authorities)
 
+# Configure gateway for live operation (defaulting to local dev key if unset)
+_gw_config = GatewayConfig(
+    admin_api_key=os.getenv("QERIS_ADMIN_API_KEY", "qeris-admin-dev-key"),
+)
+
 # Create the FastAPI instance
 app = create_gateway_app(
     policy_store=_policy_store,
     registry=_registry,
     trusted_authorities=_trusted_authorities,
+    config=_gw_config,
 )
 
 if __name__ == "__main__":

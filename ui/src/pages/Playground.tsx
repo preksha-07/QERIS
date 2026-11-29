@@ -18,8 +18,8 @@ export const Playground: React.FC = () => {
   const [policies, setPolicies] = useState<Policy[]>([]);
 
   // Form inputs
-  const [selectedDevice, setSelectedDevice] = useState<string>('device-linux-edge-01');
-  const [selectedFlow, setSelectedFlow] = useState<string>('flow-telemetry-critical');
+  const [selectedDevice, setSelectedDevice] = useState<string>('device_002');
+  const [selectedFlow, setSelectedFlow] = useState<string>('flow_critical_01');
   const [requestedMode, setRequestedMode] = useState<SecurityMode>('PQC');
   const [reportedSensitivity, setReportedSensitivity] = useState<Sensitivity>('CRITICAL');
   const [testPayload, setTestPayload] = useState<string>('{"sensor_reading": 42.8, "alert": "HIGH_VOLTAGE"}');
