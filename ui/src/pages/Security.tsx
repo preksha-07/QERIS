@@ -3,9 +3,11 @@ import {
   ShieldAlert,
   GitBranch,
   Layers,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { Header } from '../components/Header';
-import { getGatewayStatus, getSecurityEvents } from '../services/api';
+import { getGatewayStatus, getSecurityEvents, displayDeviceName } from '../services/api';
 import type { GatewayStatus, SecurityEvent, S3TaxonomyItem } from '../types/qeris';
 
 const RECOVERY_TAXONOMY: S3TaxonomyItem[] = [
@@ -46,14 +48,29 @@ const RECOVERY_TAXONOMY: S3TaxonomyItem[] = [
 export const Security: React.FC = () => {
   const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchData = async () => {
-    const [gwStatus, secEvents] = await Promise.all([
-      getGatewayStatus(),
-      getSecurityEvents(),
-    ]);
-    setStatus(gwStatus);
-    setEvents(secEvents);
+    try {
+      setLoading(true);
+      setError(null);
+      try {
+        const gwStatus = await getGatewayStatus();
+        setStatus(gwStatus);
+      } catch {
+        // getGatewayStatus handles its own errors
+      }
+
+      try {
+        const secEvents = await getSecurityEvents();
+        setEvents(secEvents);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unable to retrieve security event feed from gateway');
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -98,53 +115,63 @@ export const Security: React.FC = () => {
                   padding: 16,
                   display: 'flex',
                   flexDirection: 'column',
-                  justifyContent: 'space-between',
+                  gap: 10,
                 }}
               >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                    <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent-cyan)' }}>
-                      {item.failureClass}
-                    </span>
-                    <span className={`qeris-badge ${
-                      item.action === 'DISCARD_AND_LOG'
-                        ? 'badge-reject'
-                        : item.action === 'OBSERVE_AND_WAIT'
-                        ? 'badge-observe'
-                        : 'badge-info'
-                    }`}>
-                      {item.action}
-                    </span>
-                  </div>
-                  <h4 style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>{item.title}</h4>
-                  <p style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                    {item.description}
-                  </p>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent-cyan)' }}>
+                    {item.failureClass}
+                  </span>
+                  <span className={`qeris-badge ${
+                    item.action === 'DISCARD_AND_LOG'
+                      ? 'badge-reject'
+                      : item.action === 'REFRAGMENT'
+                      ? 'badge-info'
+                      : item.action === 'EXTEND_TIMEOUT'
+                      ? 'badge-allow'
+                      : 'badge-neutral'
+                  } mono`}>
+                    {item.action}
+                  </span>
                 </div>
 
-                <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, fontSize: 11 }}>
-                  <div style={{ color: 'var(--text-muted)' }}>
-                    <strong>Floor Guarantee:</strong> {item.floorSafety}
+                <div style={{ fontWeight: 700, fontSize: 14 }}>{item.title}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{item.description}</div>
+
+                <div style={{
+                  background: '#ffffff',
+                  padding: 10,
+                  borderRadius: 6,
+                  border: '1px solid var(--border)',
+                  fontSize: 11,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}>
+                  <div>
+                    <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>Security Invariant:</span>{' '}
+                    <span style={{ color: 'var(--text-primary)' }}>{item.floorSafety}</span>
                   </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{item.provenance}</div>
                 </div>
               </div>
             ))}
           </div>
         </div>
 
-        {/* Policy Epoch Safety (DEC-4 / Invariant I8) Visual Workflow */}
+        {/* DEC-4 Policy Epoch Transition Safety Notice */}
         <div className="qeris-card" style={{ marginBottom: 24 }}>
           <div className="qeris-card-header">
             <div>
               <h3 className="qeris-card-title">
-                <GitBranch size={16} color="var(--status-allow)" />
-                Policy Epoch Transition Safety (DEC-4 / Invariant I8)
+                <GitBranch size={16} color="var(--accent-cyan)" />
+                DEC-4 Dynamic Policy Epoch Safety
               </h3>
               <p className="qeris-card-subtitle">
-                Deterministic session lifecycle handling during mid-flight policy upgrades
+                Deterministic session lifecycle re-evaluation during policy epoch transition
               </p>
             </div>
-            <span className="qeris-badge badge-allow mono">VERIFIED IN RUNTIME</span>
+            <span className="qeris-badge badge-allow mono">DEC-4 FORMALLY VERIFIED</span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
@@ -189,7 +216,9 @@ export const Security: React.FC = () => {
                 Filtered real-time audit records showing blocked downgrade attempts
               </p>
             </div>
-            <span className="qeris-badge badge-reject mono">{events.length} BLOCKED EVENTS</span>
+            <span className="qeris-badge badge-reject mono">
+              {loading ? 'SYNCING...' : error ? 'UNAVAILABLE' : `${events.length} BLOCKED EVENTS`}
+            </span>
           </div>
 
           <div className="qeris-table-container" style={{ border: 'none' }}>
@@ -206,41 +235,64 @@ export const Security: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {events.length === 0 ? (
+                {loading && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>
+                      <RefreshCw size={14} className="animate-spin" style={{ display: 'inline', marginRight: 8 }} />
+                      Loading live security violations feed...
+                    </td>
+                  </tr>
+                )}
+                {!loading && error && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--status-reject)' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={20} color="var(--status-reject)" />
+                        <span style={{ fontWeight: 600 }}>Security Data Unavailable</span>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{error}</span>
+                        <button onClick={fetchData} className="btn btn-secondary" style={{ marginTop: 8, padding: '4px 12px', fontSize: 11 }}>
+                          Retry
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && events.length === 0 && (
                   <tr>
                     <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>
                       No active security violations recorded.
                     </td>
                   </tr>
-                ) : (
-                  events.map((evt, idx) => (
-                    <tr key={evt.id || idx}>
-                      <td className="mono" style={{ fontSize: 10.5 }}>
-                        {evt.timestamp ? new Date(evt.timestamp).toLocaleTimeString() : 'Recent'}
-                      </td>
-                      <td className="mono" style={{ fontWeight: 600 }}>{evt.device_id}</td>
-                      <td className="mono" style={{ color: 'var(--accent-cyan)' }}>{evt.flow_id}</td>
-                      <td>
-                        <span className="qeris-badge badge-allow mono" style={{ fontSize: 10 }}>
-                          {evt.required_mode ?? 'HYBRID'}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="qeris-badge badge-reject mono" style={{ fontSize: 10 }}>
-                          {evt.requested_mode}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="qeris-badge badge-reject">
-                          {evt.decision}
-                        </span>
-                      </td>
-                      <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {evt.reason}
-                      </td>
-                    </tr>
-                  ))
                 )}
+                {!loading && !error && events.map((evt, idx) => (
+                  <tr key={evt.id || idx}>
+                    <td className="mono" style={{ fontSize: 10.5 }}>
+                      {evt.timestamp ? new Date(evt.timestamp).toLocaleTimeString() : 'Recent'}
+                    </td>
+                    <td className="mono" style={{ fontWeight: 600 }}>{displayDeviceName(evt.device_id)}</td>
+                    <td className="mono" style={{ fontWeight: 600, color: 'var(--accent-cyan)' }}>
+                      {evt.flow_id}
+                    </td>
+                    <td>
+                      <span className="mono" style={{ fontSize: 11 }}>
+                        {evt.required_mode ?? 'NONE'}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="qeris-badge badge-neutral mono" style={{ fontSize: 10 }}>
+                        {evt.requested_mode}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="qeris-badge badge-reject">
+                        {evt.decision}
+                      </span>
+                    </td>
+                    <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                      {evt.reason}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

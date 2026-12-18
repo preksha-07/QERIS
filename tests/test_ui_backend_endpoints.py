@@ -148,3 +148,113 @@ def test_admin_devices_and_policies(test_app):
     assert pol_res.status_code == 200
     assert pol_res.json()["active"] is True
     assert "flow-test-01" in pol_res.json()["flows"]
+    assert pol_res.json().get("sig_alg") is not None
+    assert pol_res.json().get("signature_verified") is True
+
+
+def test_security_events_auth_protection_and_alias_removal(test_app):
+    """
+    D4 Verification:
+    1. Legacy unauthenticated /security-events route is removed (returns 404).
+    2. Canonical /api/v1/admin/security-events rejects missing key with 401.
+    3. Canonical /api/v1/admin/security-events rejects invalid key with 401.
+    4. Canonical /api/v1/admin/security-events succeeds with valid key.
+    """
+    client = TestClient(test_app)
+
+    # 1. Legacy unauthenticated alias removed
+    legacy_res = client.get("/security-events")
+    assert legacy_res.status_code == 404
+
+    # 2. Canonical endpoint requires auth (missing key)
+    no_key_res = client.get("/api/v1/admin/security-events")
+    assert no_key_res.status_code == 401
+
+    # 3. Canonical endpoint rejects invalid key
+    wrong_key_res = client.get(
+        "/api/v1/admin/security-events",
+        headers={"X-Admin-Key": "wrong-key"}
+    )
+    assert wrong_key_res.status_code == 401
+
+    # 4. Canonical endpoint allows authorized admin
+    auth_res = client.get(
+        "/api/v1/admin/security-events",
+        headers={"X-Admin-Key": "test-admin-key"}
+    )
+    assert auth_res.status_code == 200
+
+
+def test_cors_headers_and_admin_auth_handling():
+    """
+    Verify:
+    1. 403 response when admin key is disabled includes Access-Control-Allow-Origin.
+    2. 401 response on missing/invalid admin key includes Access-Control-Allow-Origin.
+    3. OPTIONS preflight succeeds with status 200 and includes CORS headers.
+    4. Valid admin key succeeds with 200 and includes CORS headers.
+    5. Gateway health status /api/v1/gateway/status and /health operate independently of admin auth.
+    """
+    # Case A: Admin key disabled (admin_api_key=None)
+    cfg_no_admin = GatewayConfig(admin_api_key=None)
+    app_no_admin = create_gateway_app(config=cfg_no_admin)
+    client_no_admin = TestClient(app_no_admin)
+
+    origin = "http://localhost:5173"
+
+    # Gateway status works independently
+    status_res = client_no_admin.get("/api/v1/gateway/status", headers={"Origin": origin})
+    assert status_res.status_code == 200
+    assert status_res.json()["status"] == "ONLINE"
+    assert status_res.headers.get("access-control-allow-origin") in ("*", origin)
+
+    health_res = client_no_admin.get("/health", headers={"Origin": origin})
+    assert health_res.status_code == 200
+    assert health_res.json()["status"] == "UP"
+    assert health_res.headers.get("access-control-allow-origin") in ("*", origin)
+
+    # Admin route returns 403 with CORS header
+    res_403 = client_no_admin.get("/api/v1/admin/audit-logs", headers={"Origin": origin})
+    assert res_403.status_code == 403
+    assert res_403.headers.get("access-control-allow-origin") in ("*", origin)
+    assert "Forbidden" in res_403.json().get("detail", "")
+
+    # Case B: Admin key configured
+    cfg_with_admin = GatewayConfig(admin_api_key="secret-key-123")
+    app_with_admin = create_gateway_app(config=cfg_with_admin)
+    client_with_admin = TestClient(app_with_admin)
+
+    # 401 on missing key with CORS headers
+    res_401_missing = client_with_admin.get("/api/v1/admin/audit-logs", headers={"Origin": origin})
+    assert res_401_missing.status_code == 401
+    assert res_401_missing.headers.get("access-control-allow-origin") in ("*", origin)
+
+    # 401 on invalid key with CORS headers
+    res_401_invalid = client_with_admin.get(
+        "/api/v1/admin/audit-logs",
+        headers={"Origin": origin, "X-Admin-Key": "wrong-key"}
+    )
+    assert res_401_invalid.status_code == 401
+    assert res_401_invalid.headers.get("access-control-allow-origin") in ("*", origin)
+
+    # OPTIONS preflight request
+    res_options = client_with_admin.options(
+        "/api/v1/admin/audit-logs",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-Admin-Key",
+        }
+    )
+    assert res_options.status_code == 200
+    assert res_options.headers.get("access-control-allow-origin") in ("*", origin)
+    assert "GET" in res_options.headers.get("access-control-allow-methods", "")
+
+    # 200 on valid key with CORS headers
+    res_200 = client_with_admin.get(
+        "/api/v1/admin/audit-logs",
+        headers={"Origin": origin, "X-Admin-Key": "secret-key-123"}
+    )
+    assert res_200.status_code == 200
+    assert res_200.headers.get("access-control-allow-origin") in ("*", origin)
+
+

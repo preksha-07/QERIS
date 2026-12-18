@@ -37,3 +37,16 @@
 1. **S4 Decoupling**: S4 components (cloud dashboard, cloud ML analytics) were strictly excluded from integration and did not block any S1+S2+S3 gateway capability.
 2. **Secrets Protection**: No private keys or production credentials were committed or exposed.
 3. **Physical vs Emulated Boundaries**: The project explicitly documents software emulation of network faults (loss, MTU fragmentation) rather than claiming bare-metal physical radio measurements.
+
+---
+
+## 4. Final Pre-S4 Remediation Status
+
+| Item | Defect Summary | Resolution | Checkpoint Compliance |
+|---|---|---|---|
+| **D1** | Client bundle admin key fallback | Development fallback disabled in production builds (`import.meta.env.PROD`); client-side visibility explicitly documented. | **COMPLIANT** |
+| **D2** | Empty state conflation with failure | Replaced silent empty catches with typed `ApiError` and explicit 4-state lifecycle. Failures never display clean state. | **COMPLIANT** |
+| **D3** | Playground scope clarity | Prominent banner added explicitly distinguishing isolated primitive execution from integrated gateway session. | **COMPLIANT** |
+| **D4** | Unauthenticated `/security-events` route | Removed legacy route; canonical `/api/v1/admin/security-events` protected with fail-secure auth middleware. | **COMPLIANT** |
+| **D5** | Policy signature algorithm badge | Dynamic metadata mapping for `sig_alg` (ML-DSA-65) and `signature_verified` implemented. Hardcoded badge removed. | **COMPLIANT** |
+

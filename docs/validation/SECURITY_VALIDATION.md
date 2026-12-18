@@ -119,3 +119,16 @@ Telemetry envelopes transmitted between IoT device and gateway are encrypted wit
 * **Audit Checklist**:
   * `.gitignore` covers `*.key`, `*.pem`, `*.db`, `*.jsonl`, `__pycache__/`, `.env`.
   * Local development authority keys in `qeris/s2/.authority_keys/` are generated ephemerally if not present and are excluded from git.
+
+---
+
+## 7. Pre-S4 Security Hardening (D1 & D4 Remediation)
+
+1. **D1: Development Key Containment**:
+   - `qeris-admin-dev-key` is strictly restricted to local dev mode (`import.meta.env.DEV`).
+   - Production bundles do not silently fall back to insecure defaults.
+   - Client-side visibility of Vite environment variables is explicitly documented.
+
+2. **D4: Unauthenticated Security Events Alias Removal**:
+   - The unauthenticated `@app.get("/security-events")` route was removed.
+   - The canonical `GET /api/v1/admin/security-events` endpoint strictly enforces `admin_auth_middleware`, returning HTTP 401 when the admin API key is missing or invalid. Verified via automated tests in `tests/test_ui_backend_endpoints.py`.

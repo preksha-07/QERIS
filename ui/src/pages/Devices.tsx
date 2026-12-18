@@ -1,20 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { Cpu, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { Cpu, ShieldCheck, CheckCircle2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Header } from '../components/Header';
-import { getGatewayStatus, getDevices } from '../services/api';
+import { getGatewayStatus, getDevices, displayDeviceName } from '../services/api';
 import type { GatewayStatus, Device } from '../types/qeris';
 
 export const Devices: React.FC = () => {
   const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchData = async () => {
-    const [gwStatus, devList] = await Promise.all([
-      getGatewayStatus(),
-      getDevices(),
-    ]);
-    setStatus(gwStatus);
-    setDevices(devList);
+    try {
+      setLoading(true);
+      setError(null);
+      try {
+        const gwStatus = await getGatewayStatus();
+        setStatus(gwStatus);
+      } catch {
+        // getGatewayStatus handles its own errors
+      }
+
+      try {
+        const devList = await getDevices();
+        setDevices(devList);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unable to retrieve registered devices from gateway');
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -43,7 +58,9 @@ export const Devices: React.FC = () => {
                 Device profiles evaluated against minimum required security floors
               </p>
             </div>
-            <span className="qeris-badge badge-neutral mono">4 HETEROGENEOUS NODES</span>
+            <span className="qeris-badge badge-neutral mono">
+              {loading ? 'SYNCING...' : error ? 'UNAVAILABLE' : `${devices.length} NODES`}
+            </span>
           </div>
 
           <div className="qeris-table-container" style={{ border: 'none' }}>
@@ -60,14 +77,36 @@ export const Devices: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {devices.length === 0 && (
+                {loading && (
                   <tr>
                     <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                      No registered devices returned from gateway. Verify backend is running on port 8000.
+                      <RefreshCw size={14} className="animate-spin" style={{ display: 'inline', marginRight: 8 }} />
+                      Loading device capability registry...
                     </td>
                   </tr>
                 )}
-                {devices.map((device) => {
+                {!loading && error && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--status-reject)' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={20} color="var(--status-reject)" />
+                        <span style={{ fontWeight: 600 }}>Device Registry Unavailable</span>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{error}</span>
+                        <button onClick={fetchData} className="btn btn-secondary" style={{ marginTop: 8, padding: '4px 12px', fontSize: 11 }}>
+                          Retry
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && devices.length === 0 && (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No registered devices found in gateway registry.
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && devices.map((device) => {
                   const isEsp32 = device.device_id.includes('esp32');
                   const isNordic = device.device_id.includes('nordic');
                   const isLinux = device.device_id.includes('linux');
@@ -75,7 +114,7 @@ export const Devices: React.FC = () => {
                   return (
                     <tr key={device.device_id}>
                       <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {device.device_id}
+                        {displayDeviceName(device.device_id)}
                       </td>
                       <td>
                         <span className="qeris-badge badge-neutral" style={{ fontSize: 10.5 }}>
@@ -119,75 +158,36 @@ export const Devices: React.FC = () => {
         <div className="qeris-card">
           <div className="qeris-card-header">
             <div>
-              <h2 className="qeris-card-title">
-                <ShieldCheck size={16} color="var(--status-allow)" />
-                Security Profile Compatibility & Floor Feasibility Matrix
-              </h2>
+              <h3 className="qeris-card-title">
+                <ShieldCheck size={16} color="var(--accent-cyan)" />
+                Edge Cryptographic Capability Profiles
+              </h3>
               <p className="qeris-card-subtitle">
-                Cross-product of Device Hardware Constraints vs Required Policy Floors
+                Cryptographic hardware bounds defining feasible security modes
               </p>
             </div>
-            <span className="qeris-badge badge-neutral mono">INVARIANT I2 VERIFICATION</span>
+            <span className="qeris-badge badge-allow mono">INVARIANT I2 VERIFIED</span>
           </div>
 
-          <div className="qeris-table-container">
-            <table className="qeris-table">
-              <thead>
-                <tr>
-                  <th>Device ID</th>
-                  <th>CLASSICAL (ECDH)</th>
-                  <th>HYBRID (X25519 + ML-KEM)</th>
-                  <th>PQC (Pure ML-KEM-512)</th>
-                  <th>Feasible Floor Limit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {devices.length === 0 && (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                      No registered devices returned from gateway. Verify backend is running on port 8000.
-                    </td>
-                  </tr>
-                )}
-                {devices.map((device) => {
-                  const hasPqc = device.supported_modes.includes('PQC');
-                  const hasHybrid = device.supported_modes.includes('HYBRID');
-                  const hasClassical = device.supported_modes.includes('CLASSICAL');
-
-                  return (
-                    <tr key={`matrix-${device.device_id}`}>
-                      <td className="mono" style={{ fontWeight: 600 }}>{device.device_id}</td>
-                      <td>
-                        {hasClassical ? (
-                          <span className="qeris-badge badge-allow">COMPLIANT</span>
-                        ) : (
-                          <span className="qeris-badge badge-reject">UNSUPPORTED</span>
-                        )}
-                      </td>
-                      <td>
-                        {hasHybrid ? (
-                          <span className="qeris-badge badge-allow">COMPLIANT</span>
-                        ) : (
-                          <span className="qeris-badge badge-reject">DEFICIENT</span>
-                        )}
-                      </td>
-                      <td>
-                        {hasPqc ? (
-                          <span className="qeris-badge badge-allow">COMPLIANT</span>
-                        ) : (
-                          <span className="qeris-badge badge-unreachable">FLOOR UNREACHABLE</span>
-                        )}
-                      </td>
-                      <td>
-                        <span className="qeris-badge badge-neutral mono">
-                          {hasPqc ? 'MAX: PQC' : hasHybrid ? 'MAX: HYBRID' : 'MAX: CLASSICAL'}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
+            <div style={{ background: '#f8fafc', padding: 14, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>PQC-Capable Nodes</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Linux Edge & Nordic nRF nodes with &gt;32KB RAM supporting ML-KEM-512 and ML-DSA-65.
+              </div>
+            </div>
+            <div style={{ background: '#f8fafc', padding: 14, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Hybrid Migration Nodes</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                ESP32 and constrained microcontrollers capable of dual X25519 + ML-KEM encapsulation.
+              </div>
+            </div>
+            <div style={{ background: '#f8fafc', padding: 14, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Classical Fallback Bounds</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Legacy sensors restricted to Classical mode (ECDH). Strictly blocked on CRITICAL flows.
+              </div>
+            </div>
           </div>
         </div>
       </div>

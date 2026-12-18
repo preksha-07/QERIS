@@ -33,11 +33,14 @@ def integrated_pipeline(temp_dir, authority_keys):
     cloud_client = CloudForwardingClient(mock_cloud_handler=in_process_cloud_handler)
 
     # Register devices
+    from qeris.device_auth import Ed25519DeviceCredential
+    cred_001 = Ed25519DeviceCredential()
     registry.register_device(
         DeviceCapabilityProfile(
             device_id="dev_001",
             supported_modes=["CLASSICAL", "HYBRID"],
             supported_security_profiles=["CLASSICAL_ECDH_AESGCM", "HYBRID_X25519_MLKEM_AESGCM"],
+            ed25519_public_key_hex=cred_001.public_key_hex,
         )
     )
     registry.register_device(
@@ -101,27 +104,77 @@ def integrated_pipeline(temp_dir, authority_keys):
     return {
         "gateway_client": TestClient(gateway_app),
         "cloud_db": cloud_db,
+        "cred_001": cred_001,
     }
 
 def test_accepted_telemetry_reaches_cloud(integrated_pipeline):
+    import json, time
+    from qeris.s2.crypto_adapter import client_generate_key_share, client_derive_session_key
+    from qeris.secure_message import MessageContext, MessageEncryptor
+
     gw = integrated_pipeline["gateway_client"]
     cloud_db = integrated_pipeline["cloud_db"]
+    cred_001 = integrated_pipeline["cred_001"]
 
-    # 1. Flow check for LOW flow -> ALLOW
-    res_check = gw.post(
-        "/check-flow",
-        json={"device_id": "dev_001", "flow_id": "temperature_01", "requested_mode": "CLASSICAL"},
+    # 1. Admission + Key Exchange + Auth + Activation
+    c_share, c_state = client_generate_key_share("CLASSICAL")
+    res_init = gw.post(
+        "/api/v1/handshake/initiate",
+        json={
+            "device_id": "dev_001",
+            "flow_id": "temperature_01",
+            "supported_profiles": ["CLASSICAL_ECDH_AESGCM"],
+            "client_key_share_hex": c_share.hex(),
+        },
     )
-    assert res_check.status_code == 200
-    assert res_check.json()["decision"] == "ALLOW"
+    assert res_init.status_code == 200
+    d = res_init.json()
+    assert d["decision"] == "ALLOW"
 
-    # 2. Submit telemetry
+    skey, _ = client_derive_session_key(
+        "CLASSICAL",
+        bytes.fromhex(d["server_key_share_hex"]),
+        c_state,
+        device_id="dev_001",
+        flow_id="temperature_01",
+        sensitivity=d["sensitivity"],
+        policy_version=d["policy_version"],
+        expected_handshake_id=d["handshake_id"],
+    )
+    ts = int(time.time())
+    sig = cred_001.sign_authentication_message(
+        device_id="dev_001",
+        handshake_id=d["handshake_id"],
+        challenge_nonce=bytes.fromhex(d["challenge_nonce_hex"]),
+        timestamp=ts,
+    )
+    res_comp = gw.post(
+        "/api/v1/handshake/complete",
+        json={
+            "authorization_id": d["authorization_id"],
+            "device_id": "dev_001",
+            "flow_id": "temperature_01",
+            "negotiated_profile": d["selected_security_profile"],
+            "handshake_id": d["handshake_id"],
+            "challenge_nonce_hex": d["challenge_nonce_hex"],
+            "timestamp": ts,
+            "signature_hex": sig.hex(),
+        },
+    )
+    assert res_comp.status_code == 200
+    sess = res_comp.json()
+
+    # 2. Encrypt & submit protected telemetry
+    ctx = MessageContext("dev_001", "temperature_01", sess["sensitivity"], sess["policy_version"])
+    enc = MessageEncryptor(skey, ctx)
+    env_hex = enc.encrypt(json.dumps({"temp_c": 24.2, "status": "ok"}).encode()).hex()
     res_tel = gw.post(
         "/api/v1/telemetry",
         json={
             "device_id": "dev_001",
             "flow_id": "temperature_01",
-            "payload": {"temp_c": 24.2, "status": "ok"},
+            "session_id": sess["session_id"],
+            "encrypted_envelope_hex": env_hex,
         },
     )
     assert res_tel.status_code == 200

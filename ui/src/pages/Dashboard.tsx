@@ -74,26 +74,42 @@ export const Dashboard: React.FC<DashboardProps> = ({ gatewayOnline }) => {
   const [showAdminKeyBox, setShowAdminKeyBox] = useState<boolean>(false);
 
   const refreshData = async () => {
-    const logData = await getAuditLogs();
-    setLogs(logData);
-    setIsLogsMocked(false);
+    try {
+      const status = await getGatewayStatus();
+      setGwStatus(status);
+    } catch {
+      // getGatewayStatus handles its own errors
+    }
 
-    const evtData = await getSecurityEvents();
-    setEvents(evtData);
+    try {
+      const logData = await getAuditLogs();
+      setLogs(logData);
+      setIsLogsMocked(false);
+    } catch {
+      // Admin API failure
+    }
 
-    const status = await getGatewayStatus();
-    setGwStatus(status);
+    try {
+      const evtData = await getSecurityEvents();
+      setEvents(evtData);
+    } catch {
+      // Admin API failure
+    }
 
-    const baseCfg = await getBaselineMode();
-    setBaselineConfig(baseCfg);
-    if (baseCfg.baseline_mode) {
-      setSelectedBaseline(baseCfg.baseline_mode);
+    try {
+      const baseCfg = await getBaselineMode();
+      setBaselineConfig(baseCfg);
+      if (baseCfg.baseline_mode) {
+        setSelectedBaseline(baseCfg.baseline_mode);
+      }
+    } catch {
+      // Admin API failure
     }
   };
 
   useEffect(() => {
     refreshData();
-    const interval = setInterval(refreshData, 10000);
+    const interval = setInterval(refreshData, 4000);
     return () => clearInterval(interval);
   }, []);
 

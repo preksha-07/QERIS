@@ -14,8 +14,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-    volumes:
-      - cloud-data:/app/qeris/s2
+
 
   qeris-gateway:
     build: .
@@ -29,6 +28,9 @@ services:
       - QERIS_CLOUD_URL=https://qeris-cloud:8001
       - QERIS_CLOUD_CA_CERT=/app/qeris/s2/certs/cloud_cert.pem
       - QERIS_ADMIN_API_KEY=${QERIS_ADMIN_API_KEY}
+      - QERIS_POLICY_DB_PATH=/app/gateway_data/policy_store.db
+      - QERIS_REGISTRY_DB_PATH=/app/gateway_data/device_registry.db
+      - QERIS_AUDIT_LOG_PATH=/app/gateway_data/gateway_audit.jsonl
     depends_on:
       qeris-cloud:
         condition: service_healthy
@@ -38,7 +40,35 @@ services:
       timeout: 3s
       retries: 5
     volumes:
-      - gateway-data:/app/qeris/s2
+      - gateway-data:/app/gateway_data
+  
+
+  qeris-bridge:
+    image: qeris-integration-qeris-gateway
+    container_name: qeris-bridge
+    command:
+      - python
+      - -m
+      - firmware.bridge.sensor_bridge
+      - --gateway-url
+      - http://qeris-gateway:8000
+      - --ingress-port
+      - "8080"
+      - --no-serial
+      - --credentials-file
+      - /run/secrets/qeris_demo_creds.json
+    ports:
+      - "8080:8080"
+    volumes:
+      - type: bind
+        source: ${USERPROFILE}/qeris_demo_creds.json
+        target: /run/secrets/qeris_demo_creds.json
+        read_only: true
+    depends_on:
+      qeris-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
 
 volumes:
   cloud-data:

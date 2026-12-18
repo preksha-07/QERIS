@@ -50,3 +50,13 @@ In strict alignment with research integrity principles defined in the QERIS Mast
 
 * **S4 Separation**: S4 components (cloud dashboard analytics, fleet-wide ML telemetry models) remain decoupled as specified and were not integrated.
 * **Benchmark Provenance**: UI Reports page clearly identifies evaluation baseline definitions without fabricating synthetic benchmark figures.
+
+---
+
+## 6. Pre-S4 Checkpoint Boundaries (D1 & D3)
+
+* **D1 Client-Side Administrative Credential Scope**:
+  * In the single-user local evaluation architecture, administrative API keys configured via Vite (`VITE_ADMIN_API_KEY`) are client-visible. Multi-tenant or enterprise deployments require a backend proxy, session cookie, or OAuth2/OIDC provider; this is documented as out of scope for the current local evaluation prototype.
+* **D3 Playground Execution Scope**:
+  * The interactive Playground executes genuine ML-KEM-512, ML-KEM-768, X25519, and AES-256-GCM primitives.
+  * It operates as an isolated cryptographic evaluation tool and does not execute the full two-phase gateway handshake (DEC-1) or active session table lifecycle. This limitation is accepted and carried into S4.

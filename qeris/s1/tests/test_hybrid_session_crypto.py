@@ -7,7 +7,7 @@ interoperability.
 """
 import unittest
 
-import oqs
+from cryptography.hazmat.primitives.asymmetric import mlkem
 
 from qeris_classical.session_crypto import derive_shared_secret as x25519_derive_shared_secret
 
@@ -67,13 +67,8 @@ class TestHybridSessionCrypto(unittest.TestCase):
         mlkem_ciphertext = encapsulation.server_key_share[:MLKEM768_CIPHERTEXT_LENGTH]
         server_x25519_public = encapsulation.server_key_share[MLKEM768_CIPHERTEXT_LENGTH:]
 
-        kem = oqs.KeyEncapsulation(
-            MLKEM_ALGORITHM, secret_key=self.keypair.mlkem_secret_key
-        )
-        try:
-            expected_mlkem_secret = bytes(kem.decap_secret(mlkem_ciphertext))
-        finally:
-            kem.free()
+        sk_obj = mlkem.MLKEM768PrivateKey.from_seed_bytes(self.keypair.mlkem_secret_key)
+        expected_mlkem_secret = sk_obj.decapsulate(mlkem_ciphertext)
 
         expected_x25519_secret = x25519_derive_shared_secret(
             self.keypair.x25519_private_key,

@@ -28,10 +28,13 @@ from qeris.s2.config import (
 
 
 class CloudForwardStatus(str, Enum):
+    NOT_FORWARDED            = "NOT_FORWARDED"
+    PENDING                  = "PENDING"
     FORWARDED_TO_CLOUD       = "FORWARDED_TO_CLOUD"
     QUEUED_FOR_CLOUD         = "QUEUED_FOR_CLOUD"
     CLOUD_DROPPED_QUEUE_FULL = "CLOUD_DROPPED_QUEUE_FULL"
     CLOUD_FORWARDING_FAILED  = "CLOUD_FORWARDING_FAILED"
+    TLS_FAILED               = "TLS_FAILED"
 
 
 @dataclass
@@ -99,6 +102,15 @@ class CloudForwardingClient:
             return CloudForwardResult(
                 status=CloudForwardStatus.FORWARDED_TO_CLOUD,
                 delivered=True,
+                event_id=event_id,
+                detail=detail,
+                queue_size=len(self._queue),
+            )
+
+        if detail.startswith("TLS_FAILED:"):
+            return CloudForwardResult(
+                status=CloudForwardStatus.TLS_FAILED,
+                delivered=False,
                 event_id=event_id,
                 detail=detail,
                 queue_size=len(self._queue),
@@ -191,6 +203,44 @@ class CloudForwardingClient:
                     return True, f"HTTP {resp.status_code} OK"
                 return False, f"Cloud returned HTTP {resp.status_code}: {resp.text}"
         except httpx.RequestError as exc:
+            err_msg = str(exc)
+            if "SSL" in err_msg.upper() or "TLS" in err_msg.upper() or "CERTIFICATE" in err_msg.upper():
+                return False, f"TLS_FAILED: {exc}"
             return False, f"Connection failed: {exc}"
         except Exception as exc:
+            err_msg = str(exc)
+            if "SSL" in err_msg.upper() or "TLS" in err_msg.upper() or "CERTIFICATE" in err_msg.upper():
+                return False, f"TLS_FAILED: {exc}"
             return False, f"Unexpected error: {exc}"
+
+    def _build_verify_opt(self) -> Any:
+        verify_opt: Any = True
+        if self.cloud_url.startswith("https://"):
+            if self.ca_cert_path:
+                import ssl
+                from pathlib import Path
+                if Path(self.ca_cert_path).exists():
+                    verify_opt = ssl.create_default_context(cafile=str(self.ca_cert_path))
+                else:
+                    verify_opt = self.ca_cert_path
+        return verify_opt
+
+    def get_cloud_stats(self) -> Optional[dict[str, Any]]:
+        try:
+            with httpx.Client(timeout=self.timeout_seconds, verify=self._build_verify_opt(), trust_env=False) as client:
+                resp = client.get(f"{self.cloud_url}/api/v1/cloud/stats")
+                if resp.status_code == 200:
+                    return resp.json()
+        except Exception:
+            pass
+        return None
+
+    def get_cloud_telemetry(self, limit: int = 100) -> Optional[dict[str, Any]]:
+        try:
+            with httpx.Client(timeout=self.timeout_seconds, verify=self._build_verify_opt(), trust_env=False) as client:
+                resp = client.get(f"{self.cloud_url}/api/v1/cloud/telemetry", params={"limit": limit})
+                if resp.status_code == 200:
+                    return resp.json()
+        except Exception:
+            pass
+        return None

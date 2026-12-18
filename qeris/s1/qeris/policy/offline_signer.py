@@ -14,7 +14,8 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
-import oqs
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mldsa
 
 from .signed_policy import (
     DEFAULT_SIG_ALG,
@@ -67,9 +68,16 @@ def generate_authority_keypair(
     if not overwrite and (priv_path.exists() or pub_path.exists()):
         raise FileExistsError("Authority key output already exists; choose a new prefix or explicitly rotate it")
 
-    with oqs.Signature(SIGNING_ALGORITHM) as signer:
-        public_key = signer.generate_keypair()
-        secret_key = signer.export_secret_key()
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    public_key = sk.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    secret_key = sk.private_bytes(
+        serialization.Encoding.Raw,
+        serialization.PrivateFormat.Raw,
+        serialization.NoEncryption(),
+    )
 
     # Write public first, then secret. Never print or return secret bytes.
     _atomic_write(pub_path, public_key, overwrite=overwrite)

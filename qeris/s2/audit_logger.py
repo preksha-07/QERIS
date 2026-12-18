@@ -127,4 +127,4 @@ class GatewayAuditLogger:
                         lines.append(json.loads(line))
                     except Exception:
                         pass
-        return lines[-limit:]
+        return list(reversed(lines[-limit:]))

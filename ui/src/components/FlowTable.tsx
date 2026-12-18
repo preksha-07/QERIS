@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AuditLog } from '../types/qeris';
+import { displayDeviceName } from '../services/api';
 import { DecisionBadge, ModeBadge, SensitivityBadge } from './SecurityBadge';
 
 interface FlowTableProps {
@@ -42,9 +43,11 @@ export const FlowTable: React.FC<FlowTableProps> = ({ logs, onRowClick }) => {
         <tbody>
           {logs.map((log) => (
             <tr key={log.id} onClick={() => onRowClick?.(log)}>
-              <td className="mono">{log.flow_id}</td>
+              <td className="mono">
+                {String(log.sensitivity).toUpperCase()}
+              </td>
               <td className="mono" style={{ color: 'var(--text-secondary)' }}>
-                {log.device_id}
+                {displayDeviceName(log.device_id)}
               </td>
               <td>
                 <SensitivityBadge sensitivity={log.sensitivity} />

@@ -56,6 +56,8 @@ class ReadinessResult:
     estimated_wire_size: int = 0
     available_ram_bytes: int = 0
     required_ram_bytes: int = 0
+    bridge_assisted: bool = False
+    effective_crypto_endpoint: str = "DEVICE"
 
     @property
     def is_executable(self) -> bool:
@@ -70,6 +72,8 @@ class ReadinessResult:
             "reasons": self.reasons,
             "requires_fragmentation": self.requires_fragmentation,
             "estimated_wire_size": self.estimated_wire_size,
+            "bridge_assisted": self.bridge_assisted,
+            "effective_crypto_endpoint": self.effective_crypto_endpoint,
         }
 
 
@@ -128,13 +132,41 @@ def evaluate_readiness(
             ],
         )
 
-    # 4. Filter feasible profiles by memory requirement
+    # Determine effective cryptographic endpoint (direct device vs explicitly authorized bridge offload)
+    is_bridge_offload = bool(
+        getattr(device, "bridge_assisted", False)
+        and getattr(device, "crypto_endpoint", "DEVICE") == "HOST_BRIDGE"
+    )
+    if is_bridge_offload:
+        effective_endpoint = "HOST_BRIDGE"
+        bridge_ram = getattr(device, "bridge_ram_bytes_available", None)
+        bridge_mtu = getattr(device, "bridge_max_packet_size_mtu", None)
+        if not bridge_ram or bridge_ram <= 0 or not bridge_mtu or bridge_mtu <= 0:
+            return ReadinessResult(
+                status=ReadinessStatus.NOT_READY,
+                feasible_profiles=[],
+                recommended_profile=None,
+                reasons=[
+                    f"Device '{device.device_id}' is marked bridge_assisted but lacks valid "
+                    "host bridge RAM/MTU capability configuration"
+                ],
+                bridge_assisted=True,
+                effective_crypto_endpoint="HOST_BRIDGE",
+            )
+        effective_ram = int(bridge_ram)
+        effective_mtu = int(bridge_mtu)
+    else:
+        effective_endpoint = "DEVICE"
+        effective_ram = device.ram_bytes_available
+        effective_mtu = device.max_packet_size_mtu
+
+    # 4. Filter feasible profiles by memory requirement (using effective crypto endpoint RAM)
     memory_feasible: list[str] = []
     insufficient_ram_profiles: list[str] = []
 
     for profile in candidate_profiles:
         required_ram = PROFILE_RAM_REQUIREMENTS.get(profile, 32 * 1024)
-        if device.ram_bytes_available >= required_ram:
+        if effective_ram >= required_ram:
             memory_feasible.append(profile)
         else:
             insufficient_ram_profiles.append(profile)
@@ -145,10 +177,12 @@ def evaluate_readiness(
             feasible_profiles=[],
             recommended_profile=None,
             reasons=[
-                f"Device available RAM ({device.ram_bytes_available} B) is insufficient for candidate profiles "
-                f"({insufficient_ram_profiles})"
+                f"Effective endpoint '{effective_endpoint}' available RAM ({effective_ram} B) "
+                f"is insufficient for candidate profiles ({insufficient_ram_profiles})"
             ],
-            available_ram_bytes=device.ram_bytes_available,
+            available_ram_bytes=effective_ram,
+            bridge_assisted=is_bridge_offload,
+            effective_crypto_endpoint=effective_endpoint,
         )
 
     # Sort memory-feasible profiles by highest security rank first
@@ -164,23 +198,25 @@ def evaluate_readiness(
     estimated_wire_size = WIRE_SIZE_MAP.get(rec_mode, 1820)
     required_ram = PROFILE_RAM_REQUIREMENTS.get(recommended_profile, 32 * 1024)
 
-    # 5. Fragmentation and MTU check
+    # 5. Fragmentation and MTU check (using effective crypto endpoint MTU)
     requires_fragmentation = False
-    if estimated_wire_size > device.max_packet_size_mtu:
-        if device.max_packet_size_mtu < 512:
+    if estimated_wire_size > effective_mtu:
+        if effective_mtu < 512:
             return ReadinessResult(
                 status=ReadinessStatus.NOT_READY,
                 feasible_profiles=[],
                 recommended_profile=None,
                 reasons=[
-                    f"Device MTU ({device.max_packet_size_mtu} B) is below minimum safe threshold (512 B) "
-                    f"for wire size ({estimated_wire_size} B)"
+                    f"Effective endpoint '{effective_endpoint}' MTU ({effective_mtu} B) is below "
+                    f"minimum safe threshold (512 B) for wire size ({estimated_wire_size} B)"
                 ],
                 estimated_wire_size=estimated_wire_size,
+                bridge_assisted=is_bridge_offload,
+                effective_crypto_endpoint=effective_endpoint,
             )
         requires_fragmentation = True
         reasons.append(
-            f"Handshake wire size ({estimated_wire_size} B) exceeds MTU ({device.max_packet_size_mtu} B); "
+            f"Handshake wire size ({estimated_wire_size} B) exceeds MTU ({effective_mtu} B); "
             f"fragmentation required"
         )
 
@@ -222,8 +258,10 @@ def evaluate_readiness(
                 reasons=reasons,
                 requires_fragmentation=requires_fragmentation,
                 estimated_wire_size=estimated_wire_size,
-                available_ram_bytes=device.ram_bytes_available,
+                available_ram_bytes=effective_ram,
                 required_ram_bytes=required_ram,
+                bridge_assisted=is_bridge_offload,
+                effective_crypto_endpoint=effective_endpoint,
             )
 
     # If fragmentation is required or any caution reason exists -> PARTIALLY_READY
@@ -235,8 +273,10 @@ def evaluate_readiness(
             reasons=reasons,
             requires_fragmentation=True,
             estimated_wire_size=estimated_wire_size,
-            available_ram_bytes=device.ram_bytes_available,
+            available_ram_bytes=effective_ram,
             required_ram_bytes=required_ram,
+            bridge_assisted=is_bridge_offload,
+            effective_crypto_endpoint=effective_endpoint,
         )
 
     # Fully ready
@@ -247,6 +287,8 @@ def evaluate_readiness(
         reasons=["Device and flow meet all cryptographic, memory, MTU, and health criteria"],
         requires_fragmentation=False,
         estimated_wire_size=estimated_wire_size,
-        available_ram_bytes=device.ram_bytes_available,
+        available_ram_bytes=effective_ram,
         required_ram_bytes=required_ram,
+        bridge_assisted=is_bridge_offload,
+        effective_crypto_endpoint=effective_endpoint,
     )

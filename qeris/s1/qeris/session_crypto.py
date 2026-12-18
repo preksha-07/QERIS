@@ -12,7 +12,55 @@ import hmac
 import struct
 from typing import Final
 
-import oqs
+import ctypes
+import os
+from pathlib import Path
+from typing import Any, Optional
+
+_oqs_module: Optional[Any] = None
+
+
+def _probe_windows_oqs_dll() -> Optional[str]:
+    """Check whether oqs.dll can be loaded on Windows without triggering liboqs auto-install."""
+    if os.name != "nt":
+        return None
+    candidates = []
+    if os.getenv("OQS_INSTALL_PATH"):
+        candidates.append(Path(os.environ["OQS_INSTALL_PATH"]) / "bin" / "oqs.dll")
+    candidates.append(Path.home() / "_oqs" / "bin" / "oqs.dll")
+    for dll_path in candidates:
+        if dll_path.is_file():
+            try:
+                ctypes.CDLL(str(dll_path))
+                return None
+            except OSError as exc:
+                return f"{type(exc).__name__}: {exc}"
+    return "oqs.dll not found in OQS_INSTALL_PATH or ~/_oqs/bin"
+
+
+def _load_oqs() -> Any:
+    global _oqs_module
+    if _oqs_module is not None:
+        return _oqs_module
+    err = _probe_windows_oqs_dll()
+    if err is not None:
+        raise RuntimeError(
+            f"{KEM_ALGORITHM} unavailable: liboqs native library blocked or missing ({err})"
+        )
+    import oqs as _oqs
+    _oqs_module = _oqs
+    return _oqs_module
+
+
+def is_mlkem512_available() -> tuple[bool, Optional[str]]:
+    """Return (available, error_message) for ML-KEM-512 without triggering auto-install."""
+    try:
+        mod = _load_oqs()
+        if KEM_ALGORITHM not in mod.get_enabled_kem_mechanisms():
+            return False, f"{KEM_ALGORITHM} is not enabled in this liboqs build"
+        return True, None
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
 
 KEM_ALGORITHM: Final[str] = "ML-KEM-512"
 HASH_LENGTH: Final[int] = 32
@@ -87,6 +135,7 @@ def generate_keypair() -> tuple[bytes, bytes]:
     and must never log it. For production use, store it only in an approved
     protected key store; this prototype does not provide persistent storage.
     """
+    oqs = _load_oqs()
     if KEM_ALGORITHM not in oqs.get_enabled_kem_mechanisms():
         raise RuntimeError(f"{KEM_ALGORITHM} is not enabled in this liboqs build")
     kem = None
@@ -106,6 +155,7 @@ def generate_keypair() -> tuple[bytes, bytes]:
 def encapsulate(public_key: bytes) -> tuple[bytes, bytes]:
     """Return (ciphertext, shared_secret) for an ML-KEM-512 recipient."""
     public_key = _require_bytes("public_key", public_key, PUBLIC_KEY_LENGTH)
+    oqs = _load_oqs()
     if KEM_ALGORITHM not in oqs.get_enabled_kem_mechanisms():
         raise RuntimeError(f"{KEM_ALGORITHM} is not enabled in this liboqs build")
     kem = None
@@ -125,6 +175,7 @@ def decapsulate(ciphertext: bytes, secret_key: bytes) -> bytes:
     """Decapsulate a correctly sized ciphertext using an ML-KEM-512 secret key."""
     ciphertext = _require_bytes("ciphertext", ciphertext, CIPHERTEXT_LENGTH)
     secret_key = _require_bytes("secret_key", secret_key, SECRET_KEY_LENGTH)
+    oqs = _load_oqs()
     if KEM_ALGORITHM not in oqs.get_enabled_kem_mechanisms():
         raise RuntimeError(f"{KEM_ALGORITHM} is not enabled in this liboqs build")
     kem = None

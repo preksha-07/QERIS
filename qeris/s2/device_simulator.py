@@ -30,8 +30,16 @@ if _PROJECT_ROOT not in sys.path:
 import httpx
 from fastapi.testclient import TestClient
 
+import qeris
+_s1_pkg = os.path.join(_PROJECT_ROOT, "qeris", "s1", "qeris")
+if os.path.isdir(_s1_pkg) and _s1_pkg not in getattr(qeris, "__path__", []):
+    qeris.__path__.append(_s1_pkg)
+
+from qeris.device_auth import Ed25519DeviceCredential
+from qeris.secure_message import MessageContext, MessageEncryptor
 from qeris.s2.capability_registry import DeviceCapabilityProfile, DeviceRegistry
-from qeris.s2.config import DEFAULT_AUTHORITY_ID, DEFAULT_GATEWAY_URL, SecurityProfile
+from qeris.s2.config import DEFAULT_AUTHORITY_ID, DEFAULT_GATEWAY_URL, PROFILE_TO_MODE, SecurityProfile
+from qeris.s2.crypto_adapter import client_derive_session_key, client_generate_key_share
 from qeris.s2.crypto_engine import generate_authority_keypair
 from qeris.s2.gateway_service import create_gateway_app
 from qeris.s2.policy_schema import FlowPolicyModel, PolicyDocumentModel
@@ -50,10 +58,12 @@ class GatewayDeviceSimulator:
         gateway_url: Optional[str] = None,
         client: Optional[TestClient] = None,
         timeout: float = 5.0,
+        credentials: Optional[dict[str, Ed25519DeviceCredential]] = None,
     ):
         self.gateway_url = (gateway_url or DEFAULT_GATEWAY_URL).rstrip("/")
         self.client = client
         self.timeout = timeout
+        self.credentials = dict(credentials or {})
 
     def _post(self, path: str, json_data: dict[str, Any]) -> dict[str, Any]:
         if self.client is not None:
@@ -92,6 +102,99 @@ class GatewayDeviceSimulator:
             return self._post("/check-flow", payload)
         except Exception as exc:
             return {"status_code": 0, "error": str(exc)}
+
+    def admit_and_activate(
+        self,
+        device_id: str,
+        flow_id: str,
+        mode: str,
+        requested_profile: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Executes real Admission -> Auth -> Real Key Exchange -> Activation."""
+        if device_id not in self.credentials:
+            raise RuntimeError(f"No enrolled Ed25519DeviceCredential for '{device_id}'")
+        cred = self.credentials[device_id]
+
+        client_share, client_state = client_generate_key_share(mode)
+        supported = [requested_profile] if requested_profile else [mode]
+        init_payload: dict[str, Any] = {
+            "device_id": device_id,
+            "flow_id": flow_id,
+            "supported_profiles": supported,
+            "trace_id": f"sim-{device_id}-{int(time.time())}",
+            "client_key_share_hex": client_share.hex(),
+        }
+
+        init_res = self._post("/api/v1/handshake/initiate", init_payload)
+        if init_res["status_code"] != 200 or init_res["data"].get("decision") != "ALLOW":
+            return init_res
+
+        data = init_res["data"]
+        sel_profile = data["selected_security_profile"]
+        sel_mode = PROFILE_TO_MODE.get(sel_profile, mode)
+        session_key, _ = client_derive_session_key(
+            sel_mode,
+            bytes.fromhex(data["server_key_share_hex"]),
+            client_state,
+            device_id=device_id,
+            flow_id=flow_id,
+            sensitivity=data["sensitivity"],
+            policy_version=data["policy_version"],
+            expected_handshake_id=data["handshake_id"],
+        )
+
+        ts = int(time.time())
+        sig = cred.sign_authentication_message(
+            device_id=device_id,
+            handshake_id=data["handshake_id"],
+            challenge_nonce=bytes.fromhex(data["challenge_nonce_hex"]),
+            timestamp=ts,
+        )
+        comp_res = self._post(
+            "/api/v1/handshake/complete",
+            {
+                "authorization_id": data["authorization_id"],
+                "device_id": device_id,
+                "flow_id": flow_id,
+                "negotiated_profile": sel_profile,
+                "handshake_id": data["handshake_id"],
+                "challenge_nonce_hex": data["challenge_nonce_hex"],
+                "timestamp": ts,
+                "signature_hex": sig.hex(),
+            },
+        )
+        if comp_res["status_code"] == 200:
+            comp_res["session_key"] = session_key
+        return comp_res
+
+    def send_protected_telemetry(
+        self,
+        device_id: str,
+        flow_id: str,
+        payload_data: Any,
+        *,
+        session_id: str,
+        session_key: bytes,
+        sensitivity: str,
+        policy_version: int,
+    ) -> dict[str, Any]:
+        ctx = MessageContext(
+            device_id=device_id,
+            flow_id=flow_id,
+            sensitivity_tier=sensitivity,
+            policy_version=policy_version,
+        )
+        enc = MessageEncryptor(session_key=session_key, context=ctx)
+        envelope_bytes = enc.encrypt(json.dumps(payload_data).encode("utf-8"))
+        return self._post(
+            "/api/v1/telemetry",
+            {
+                "device_id": device_id,
+                "flow_id": flow_id,
+                "session_id": session_id,
+                "encrypted_envelope_hex": envelope_bytes.hex(),
+            },
+        )
 
     def send_telemetry(
         self,
@@ -166,17 +269,39 @@ class GatewayDeviceSimulator:
         results["case5_unregistered_device_rejected"] = ok5
         print(f"  Result: {'PASS (Unregistered Rejected)' if ok5 else 'FAIL'}")
 
-        # 6. Telemetry forward through gateway to cloud
-        print("\n[Case 6] Accepted telemetry forward to cloud...")
-        t1 = self.send_telemetry(
+        # 6. Admission -> Auth -> Key Exchange -> Activation -> Protected Telemetry
+        print("\n[Case 6] Admission-first protected telemetry forward to cloud...")
+        act = self.admit_and_activate("device_001", "temperature_01", "CLASSICAL")
+        if act.get("status_code") == 200 and act["data"].get("status") == "SESSION_ACTIVE":
+            s_data = act["data"]
+            t1 = self.send_protected_telemetry(
+                "device_001",
+                "temperature_01",
+                {"temperature_c": 22.4, "status": "nominal"},
+                session_id=s_data["session_id"],
+                session_key=act["session_key"],
+                sensitivity=s_data["sensitivity"],
+                policy_version=s_data["policy_version"],
+            )
+            print(f"  Response: {t1['data']}")
+            ok6 = t1["status_code"] == 200 and t1["data"].get("status") == "ACCEPTED"
+        else:
+            print(f"  Activation failed: {act}")
+            ok6 = False
+        results["case6_telemetry_forwarded"] = ok6
+        print(f"  Result: {'PASS' if ok6 else 'FAIL'}")
+
+        # 7. Session-less plaintext telemetry must be REJECTED
+        print("\n[Case 7] Session-less plaintext telemetry bypass attempt...")
+        t2 = self.send_telemetry(
             "device_001",
             "temperature_01",
             {"temperature_c": 22.4, "status": "nominal"},
         )
-        print(f"  Response: {t1['data']}")
-        ok6 = t1["status_code"] == 200 and t1["data"].get("status") == "ACCEPTED"
-        results["case6_telemetry_forwarded"] = ok6
-        print(f"  Result: {'PASS' if ok6 else 'FAIL'}")
+        print(f"  Response: {t2['data']}")
+        ok7 = t2["status_code"] in (400, 401, 403)
+        results["case7_plaintext_bypass_rejected"] = ok7
+        print(f"  Result: {'PASS (Plaintext Rejected)' if ok7 else 'FAIL'}")
 
         print("\n" + "=" * 70)
         print("Summary of Demonstration Results:")
@@ -222,6 +347,9 @@ def _build_in_process_simulator() -> GatewayDeviceSimulator:
     envelope = sign_policy_document(doc, priv_pem)
     policy_store.install_policy(envelope, trusted_authorities=trusted_auths)
 
+    cred_001 = Ed25519DeviceCredential()
+    cred_002 = Ed25519DeviceCredential()
+
     registry_path = os.path.join(temp_dir, "devices.db")
     registry = DeviceRegistry(db_path=registry_path)
     registry.register_device(
@@ -231,6 +359,7 @@ def _build_in_process_simulator() -> GatewayDeviceSimulator:
             supported_security_profiles=["CLASSICAL_ECDH_AESGCM"],
             ram_bytes_available=32 * 1024,
             max_packet_size_mtu=1500,
+            ed25519_public_key_hex=cred_001.public_key_hex,
         )
     )
     registry.register_device(
@@ -244,6 +373,7 @@ def _build_in_process_simulator() -> GatewayDeviceSimulator:
             ],
             ram_bytes_available=256 * 1024,
             max_packet_size_mtu=1500,
+            ed25519_public_key_hex=cred_002.public_key_hex,
         )
     )
 
@@ -253,7 +383,10 @@ def _build_in_process_simulator() -> GatewayDeviceSimulator:
         trusted_authorities=trusted_auths,
     )
     client = TestClient(app)
-    return GatewayDeviceSimulator(client=client)
+    return GatewayDeviceSimulator(
+        client=client,
+        credentials={"device_001": cred_001, "device_002": cred_002},
+    )
 
 
 if __name__ == "__main__":

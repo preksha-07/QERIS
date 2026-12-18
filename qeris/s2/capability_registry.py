@@ -46,6 +46,10 @@ class DeviceCapabilityProfile:
     recent_results: list[dict[str, Any]] = field(default_factory=list)
     migration_status: str = "MIGRATING"  # LEGACY, MIGRATING, PQC_READY
     ed25519_public_key_hex: Optional[str] = None
+    bridge_assisted: bool = False
+    crypto_endpoint: str = "DEVICE"  # DEVICE | HOST_BRIDGE
+    bridge_ram_bytes_available: Optional[int] = None
+    bridge_max_packet_size_mtu: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,6 +73,10 @@ class DeviceCapabilityProfile:
             recent_results=list(data.get("recent_results", [])),
             migration_status=data.get("migration_status", "MIGRATING"),
             ed25519_public_key_hex=data.get("ed25519_public_key_hex"),
+            bridge_assisted=bool(data.get("bridge_assisted", False)),
+            crypto_endpoint=data.get("crypto_endpoint", "DEVICE"),
+            bridge_ram_bytes_available=data.get("bridge_ram_bytes_available"),
+            bridge_max_packet_size_mtu=data.get("bridge_max_packet_size_mtu"),
         )
 
 
@@ -112,10 +120,29 @@ class DeviceRegistry:
                     last_seen REAL,
                     recent_results TEXT NOT NULL,
                     migration_status TEXT NOT NULL,
+                    ed25519_public_key_hex TEXT,
+                    bridge_assisted INTEGER NOT NULL DEFAULT 0,
+                    crypto_endpoint TEXT NOT NULL DEFAULT 'DEVICE',
+                    bridge_ram_bytes_available INTEGER,
+                    bridge_max_packet_size_mtu INTEGER,
                     registered_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 )
             """)
+            # Safe schema migration for existing SQLite databases
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(device_capabilities)").fetchall()
+            }
+            migrations = [
+                ("ed25519_public_key_hex", "TEXT"),
+                ("bridge_assisted", "INTEGER NOT NULL DEFAULT 0"),
+                ("crypto_endpoint", "TEXT NOT NULL DEFAULT 'DEVICE'"),
+                ("bridge_ram_bytes_available", "INTEGER"),
+                ("bridge_max_packet_size_mtu", "INTEGER"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE device_capabilities ADD COLUMN {col_name} {col_def}")
 
     def register_device(self, profile: DeviceCapabilityProfile) -> None:
         """Enrolls or updates a device capability profile in the persistent registry."""
@@ -127,8 +154,11 @@ class DeviceRegistry:
                     device_id, device_class, supported_modes, supported_profiles,
                     ml_kem_capable, ml_dsa_capable, memory_class, ram_bytes_available,
                     max_packet_size_mtu, firmware_version, quarantined, quarantine_reason,
-                    last_seen, recent_results, migration_status, registered_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_seen, recent_results, migration_status,
+                    ed25519_public_key_hex, bridge_assisted, crypto_endpoint,
+                    bridge_ram_bytes_available, bridge_max_packet_size_mtu,
+                    registered_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_id) DO UPDATE SET
                     device_class = excluded.device_class,
                     supported_modes = excluded.supported_modes,
@@ -142,6 +172,11 @@ class DeviceRegistry:
                     quarantined = excluded.quarantined,
                     quarantine_reason = excluded.quarantine_reason,
                     migration_status = excluded.migration_status,
+                    ed25519_public_key_hex = COALESCE(excluded.ed25519_public_key_hex, device_capabilities.ed25519_public_key_hex),
+                    bridge_assisted = excluded.bridge_assisted,
+                    crypto_endpoint = excluded.crypto_endpoint,
+                    bridge_ram_bytes_available = excluded.bridge_ram_bytes_available,
+                    bridge_max_packet_size_mtu = excluded.bridge_max_packet_size_mtu,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -160,10 +195,40 @@ class DeviceRegistry:
                     profile.last_seen,
                     json.dumps(profile.recent_results[-20:]),  # Keep last 20 results
                     profile.migration_status,
+                    profile.ed25519_public_key_hex,
+                    1 if profile.bridge_assisted else 0,
+                    profile.crypto_endpoint,
+                    profile.bridge_ram_bytes_available,
+                    profile.bridge_max_packet_size_mtu,
                     now,
                     now,
                 ),
             )
+
+    def _row_to_profile(self, row: sqlite3.Row) -> DeviceCapabilityProfile:
+        keys = row.keys()
+        return DeviceCapabilityProfile(
+            device_id=row["device_id"],
+            device_class=row["device_class"],
+            supported_modes=json.loads(row["supported_modes"]),
+            supported_security_profiles=json.loads(row["supported_profiles"]),
+            ml_kem_capable=bool(row["ml_kem_capable"]),
+            ml_dsa_capable=bool(row["ml_dsa_capable"]),
+            memory_class=row["memory_class"],
+            ram_bytes_available=int(row["ram_bytes_available"]),
+            max_packet_size_mtu=int(row["max_packet_size_mtu"]),
+            firmware_version=row["firmware_version"],
+            quarantined=bool(row["quarantined"]),
+            quarantine_reason=row["quarantine_reason"],
+            last_seen=row["last_seen"],
+            recent_results=json.loads(row["recent_results"]),
+            migration_status=row["migration_status"],
+            ed25519_public_key_hex=row["ed25519_public_key_hex"] if "ed25519_public_key_hex" in keys else None,
+            bridge_assisted=bool(row["bridge_assisted"]) if "bridge_assisted" in keys else False,
+            crypto_endpoint=row["crypto_endpoint"] if "crypto_endpoint" in keys and row["crypto_endpoint"] else "DEVICE",
+            bridge_ram_bytes_available=row["bridge_ram_bytes_available"] if "bridge_ram_bytes_available" in keys else None,
+            bridge_max_packet_size_mtu=row["bridge_max_packet_size_mtu"] if "bridge_max_packet_size_mtu" in keys else None,
+        )
 
     def get_device(self, device_id: str) -> Optional[DeviceCapabilityProfile]:
         with self._get_connection() as conn:
@@ -174,47 +239,12 @@ class DeviceRegistry:
             row = cursor.fetchone()
             if not row:
                 return None
-            return DeviceCapabilityProfile(
-                device_id=row["device_id"],
-                device_class=row["device_class"],
-                supported_modes=json.loads(row["supported_modes"]),
-                supported_security_profiles=json.loads(row["supported_profiles"]),
-                ml_kem_capable=bool(row["ml_kem_capable"]),
-                ml_dsa_capable=bool(row["ml_dsa_capable"]),
-                memory_class=row["memory_class"],
-                ram_bytes_available=int(row["ram_bytes_available"]),
-                max_packet_size_mtu=int(row["max_packet_size_mtu"]),
-                firmware_version=row["firmware_version"],
-                quarantined=bool(row["quarantined"]),
-                quarantine_reason=row["quarantine_reason"],
-                last_seen=row["last_seen"],
-                recent_results=json.loads(row["recent_results"]),
-                migration_status=row["migration_status"],
-            )
+            return self._row_to_profile(row)
 
     def list_devices(self) -> list[DeviceCapabilityProfile]:
         with self._get_connection() as conn:
             cursor = conn.execute("SELECT * FROM device_capabilities ORDER BY device_id ASC")
-            return [
-                DeviceCapabilityProfile(
-                    device_id=row["device_id"],
-                    device_class=row["device_class"],
-                    supported_modes=json.loads(row["supported_modes"]),
-                    supported_security_profiles=json.loads(row["supported_profiles"]),
-                    ml_kem_capable=bool(row["ml_kem_capable"]),
-                    ml_dsa_capable=bool(row["ml_dsa_capable"]),
-                    memory_class=row["memory_class"],
-                    ram_bytes_available=int(row["ram_bytes_available"]),
-                    max_packet_size_mtu=int(row["max_packet_size_mtu"]),
-                    firmware_version=row["firmware_version"],
-                    quarantined=bool(row["quarantined"]),
-                    quarantine_reason=row["quarantine_reason"],
-                    last_seen=row["last_seen"],
-                    recent_results=json.loads(row["recent_results"]),
-                    migration_status=row["migration_status"],
-                )
-                for row in cursor.fetchall()
-            ]
+            return [self._row_to_profile(row) for row in cursor.fetchall()]
 
     def set_quarantine(self, device_id: str, quarantined: bool, reason: Optional[str] = None) -> bool:
         now = time.time()

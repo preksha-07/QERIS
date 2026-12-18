@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, CheckCircle2, FileText } from 'lucide-react';
+import { Lock, CheckCircle2, FileText, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Header } from '../components/Header';
 import { getGatewayStatus, getPolicies } from '../services/api';
 import type { GatewayStatus, Policy } from '../types/qeris';
@@ -7,14 +7,29 @@ import type { GatewayStatus, Policy } from '../types/qeris';
 export const Policies: React.FC = () => {
   const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [policies, setPolicies] = useState<Policy[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchData = async () => {
-    const [gwStatus, polList] = await Promise.all([
-      getGatewayStatus(),
-      getPolicies(),
-    ]);
-    setStatus(gwStatus);
-    setPolicies(polList);
+    try {
+      setLoading(true);
+      setError(null);
+      try {
+        const gwStatus = await getGatewayStatus();
+        setStatus(gwStatus);
+      } catch {
+        // getGatewayStatus handles its own errors
+      }
+
+      try {
+        const polList = await getPolicies();
+        setPolicies(polList);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unable to retrieve policy rules from gateway');
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -50,7 +65,7 @@ export const Policies: React.FC = () => {
               <div>
                 <h2 style={{ fontSize: 16, fontWeight: 700 }}>Root Authority: {status?.authority_id ?? 'AUTH-QERIS-ROOT-01'}</h2>
                 <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  Ed25519 Authority Keypair Verified • Invariants DEC-1 through DEC-4 Non-Bypassable
+                  {status?.sig_alg || 'ML-DSA-65'} Authority Keypair Verified • Invariants DEC-1 through DEC-4 Non-Bypassable
                 </p>
               </div>
             </div>
@@ -77,7 +92,9 @@ export const Policies: React.FC = () => {
                 Floor requirements mapped to sensitivity classifications
               </p>
             </div>
-            <span className="qeris-badge badge-neutral mono">{policies.length} ACTIVE POLICIES</span>
+            <span className="qeris-badge badge-neutral mono">
+              {loading ? 'SYNCING...' : error ? 'UNAVAILABLE' : `${policies.length} ACTIVE POLICIES`}
+            </span>
           </div>
 
           <div className="qeris-table-container" style={{ border: 'none' }}>
@@ -93,14 +110,36 @@ export const Policies: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {policies.length === 0 && (
+                {loading && (
                   <tr>
                     <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                      No active policies installed. Ensure backend is running and policy is installed.
+                      <RefreshCw size={14} className="animate-spin" style={{ display: 'inline', marginRight: 8 }} />
+                      Loading authoritative policy specifications...
                     </td>
                   </tr>
                 )}
-                {policies.map((policy) => (
+                {!loading && error && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--status-reject)' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={20} color="var(--status-reject)" />
+                        <span style={{ fontWeight: 600 }}>Policy Data Unavailable</span>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{error}</span>
+                        <button onClick={fetchData} className="btn btn-secondary" style={{ marginTop: 8, padding: '4px 12px', fontSize: 11 }}>
+                          Retry
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && policies.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No active policies installed in gateway registry.
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && policies.map((policy) => (
                   <tr key={policy.flow_id}>
                     <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
                       {policy.flow_id}
@@ -144,9 +183,15 @@ export const Policies: React.FC = () => {
                     </td>
                     <td className="mono">v{policy.policy_version}</td>
                     <td>
-                      <span className="qeris-badge badge-allow" style={{ fontSize: 10.5 }}>
-                        <CheckCircle2 size={12} /> ED25519 VALID
-                      </span>
+                      {policy.signature_verified ? (
+                        <span className="qeris-badge badge-allow" style={{ fontSize: 10.5 }}>
+                          <CheckCircle2 size={12} /> {policy.sig_alg || 'ML-DSA-65'} VALID
+                        </span>
+                      ) : (
+                        <span className="qeris-badge badge-unreachable" style={{ fontSize: 10.5 }}>
+                          <AlertTriangle size={12} /> {policy.sig_alg ? `${policy.sig_alg} UNVERIFIED` : 'UNVERIFIED'}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

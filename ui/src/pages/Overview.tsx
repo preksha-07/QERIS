@@ -11,7 +11,7 @@ import {
   Cloud,
 } from 'lucide-react';
 import { Header } from '../components/Header';
-import { getGatewayStatus, getAuditLogs } from '../services/api';
+import { getGatewayStatus, getAuditLogs, displayDeviceName } from '../services/api';
 import type { GatewayStatus, AuditLog } from '../types/qeris';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
 
@@ -20,17 +20,24 @@ export const Overview: React.FC = () => {
   const [logs, setLogs] = useState<AuditLog[]>([]);
 
   const fetchData = async () => {
-    const [gwStatus, auditLogs] = await Promise.all([
-      getGatewayStatus(),
-      getAuditLogs(),
-    ]);
-    setStatus(gwStatus);
-    setLogs(auditLogs);
+    try {
+      const gwStatus = await getGatewayStatus();
+      setStatus(gwStatus);
+    } catch {
+      // getGatewayStatus already catches and sets online: false
+    }
+
+    try {
+      const auditLogs = await getAuditLogs();
+      setLogs(auditLogs);
+    } catch {
+      // Admin API failure (e.g. 401/403) must not affect gateway status
+    }
   };
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 8000);
+    const interval = setInterval(fetchData, 4000);
     return () => clearInterval(interval);
   }, []);
 
@@ -283,18 +290,20 @@ export const Overview: React.FC = () => {
                   <thead>
                     <tr>
                       <th>Time</th>
+                      <th>Device ID</th>
                       <th>Flow ID</th>
-                      <th>Requested</th>
+                      <th>Requested Mode</th>
                       <th>Decision</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {logs.slice(0, 6).map((log, idx) => (
+                    {logs.slice(0, 8).map((log, idx) => (
                       <tr key={log.id || idx}>
                         <td className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
                           {log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : 'Recent'}
                         </td>
-                        <td className="mono" style={{ fontWeight: 600 }}>{log.flow_id}</td>
+                        <td className="mono" style={{ fontWeight: 600 }}>{displayDeviceName(log.device_id)}</td>
+                        <td className="mono" style={{ color: 'var(--accent-cyan)' }}>{log.flow_id}</td>
                         <td>
                           <span className="qeris-badge badge-neutral mono" style={{ fontSize: 10 }}>
                             {log.requested_mode}

@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+﻿import React, { useEffect, useState } from 'react';
 import { Cloud, Database, HardDrive } from 'lucide-react';
 import { Header } from '../components/Header';
-import { getGatewayStatus, getCloudStats, getCloudRecords } from '../services/api';
+import { getGatewayStatus, getCloudStats, getCloudRecords, displayDeviceName } from '../services/api';
 import type { GatewayStatus, CloudStats, CloudRecord } from '../types/qeris';
 
 export const CloudMonitor: React.FC = () => {
@@ -10,19 +10,28 @@ export const CloudMonitor: React.FC = () => {
   const [records, setRecords] = useState<CloudRecord[]>([]);
 
   const fetchData = async () => {
-    const [gwStatus, cloudStats, cloudRecords] = await Promise.all([
-      getGatewayStatus(),
-      getCloudStats(),
-      getCloudRecords(),
-    ]);
-    setStatus(gwStatus);
-    setStats(cloudStats);
-    setRecords(cloudRecords);
+    try {
+      const gwStatus = await getGatewayStatus();
+      setStatus(gwStatus);
+    } catch {
+      // getGatewayStatus handles its own errors
+    }
+
+    try {
+      const [cloudStats, cloudRecords] = await Promise.all([
+        getCloudStats(),
+        getCloudRecords(),
+      ]);
+      setStats(cloudStats);
+      setRecords(cloudRecords);
+    } catch {
+      // Handled gracefully
+    }
   };
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 6000);
+    const interval = setInterval(fetchData, 4000);
     return () => clearInterval(interval);
   }, []);
 
@@ -141,39 +150,54 @@ export const CloudMonitor: React.FC = () => {
               <thead>
                 <tr>
                   <th>Event ID</th>
-                  <th>Device Identifier</th>
+                  <th>Device</th>
                   <th>Flow ID</th>
                   <th>Sensitivity</th>
                   <th>Security Profile</th>
-                  <th>Policy Digest</th>
-                  <th>Gateway Decision</th>
+                  <th>Sensor Reading</th>
+                  <th>Received At</th>
+                  <th>Decision</th>
                 </tr>
               </thead>
               <tbody>
                 {records.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>
                       No telemetry records stored in cloud database yet.
                     </td>
                   </tr>
                 ) : (
-                  records.map((rec, idx) => (
-                    <tr key={rec.event_id || idx}>
-                      <td className="mono" style={{ fontSize: 11 }}>{rec.event_id}</td>
-                      <td className="mono" style={{ fontWeight: 600 }}>{rec.device_id}</td>
-                      <td className="mono" style={{ color: 'var(--accent-cyan)' }}>{rec.flow_id}</td>
-                      <td>
-                        <span className="qeris-badge badge-neutral">{rec.sensitivity}</span>
-                      </td>
-                      <td className="mono" style={{ fontSize: 10.5 }}>{rec.security_profile}</td>
-                      <td className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                        {rec.policy_digest?.slice(0, 16) || 'verified'}...
-                      </td>
-                      <td>
-                        <span className="qeris-badge badge-allow">{rec.gateway_decision}</span>
-                      </td>
-                    </tr>
-                  ))
+                  records.map((rec, idx) => {
+                    const pl = rec.payload as Record<string, unknown> | null;
+                    const rawAdc = pl && typeof pl.raw_adc === 'number' ? pl.raw_adc : null;
+                    const voltage = pl && typeof pl.voltage === 'number' ? (pl.voltage as number).toFixed(3) : null;
+                    const reading = rawAdc !== null && voltage !== null
+                      ? `ADC ${rawAdc} / ${voltage} V`
+                      : pl ? JSON.stringify(pl).slice(0, 24) : '—';
+                    const receivedAt = rec.received_at
+                      ? new Date((rec.received_at as number) * 1000).toLocaleTimeString()
+                      : '—';
+                    return (
+                      <tr key={rec.event_id || idx}>
+                        <td className="mono" style={{ fontSize: 10 }}>{String(rec.event_id).slice(0, 8)}…</td>
+                        <td className="mono" style={{ fontWeight: 600 }}>{displayDeviceName(rec.device_id)}</td>
+                        <td className="mono" style={{ color: 'var(--accent-cyan)' }}>{rec.flow_id}</td>
+                        <td>
+                          <span className="qeris-badge badge-neutral">{rec.sensitivity}</span>
+                        </td>
+                        <td className="mono" style={{ fontSize: 10.5 }}>{rec.security_profile}</td>
+                        <td className="mono" style={{ fontSize: 11, color: 'var(--status-allow)', fontWeight: 600 }}>
+                          {reading}
+                        </td>
+                        <td className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          {receivedAt}
+                        </td>
+                        <td>
+                          <span className="qeris-badge badge-allow">{rec.gateway_decision}</span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

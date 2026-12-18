@@ -9,7 +9,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { Header } from '../components/Header';
-import { getGatewayStatus, getDevices, getPolicies, executeCryptoDemo } from '../services/api';
+import { getGatewayStatus, getDevices, getPolicies, executeCryptoDemo, displayDeviceName } from '../services/api';
 import type { GatewayStatus, Device, Policy, TransmissionResult, SecurityMode, Sensitivity } from '../types/qeris';
 
 export const Playground: React.FC = () => {
@@ -31,16 +31,25 @@ export const Playground: React.FC = () => {
 
   useEffect(() => {
     const init = async () => {
-      const [gwStatus, devList, polList] = await Promise.all([
-        getGatewayStatus(),
-        getDevices(),
-        getPolicies(),
-      ]);
-      setStatus(gwStatus);
-      setDevices(devList);
-      setPolicies(polList);
-      if (devList.length > 0) setSelectedDevice(devList[0].device_id);
-      if (polList.length > 0) setSelectedFlow(polList[0].flow_id);
+      try {
+        const gwStatus = await getGatewayStatus();
+        setStatus(gwStatus);
+      } catch {
+        // getGatewayStatus handles its own errors
+      }
+
+      try {
+        const [devList, polList] = await Promise.all([
+          getDevices(),
+          getPolicies(),
+        ]);
+        setDevices(devList);
+        setPolicies(polList);
+        if (devList.length > 0) setSelectedDevice(devList[0].device_id);
+        if (polList.length > 0) setSelectedFlow(polList[0].flow_id);
+      } catch {
+        // Handled if admin access fails
+      }
     };
     init();
   }, []);
@@ -58,8 +67,12 @@ export const Playground: React.FC = () => {
         testPayload
       );
       setResult(transmission);
-    } catch (err: any) {
-      setError(err?.message || 'Error communicating with QERIS Gateway');
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Error communicating with QERIS Gateway';
+      setError(message);
     } finally {
       setEvaluating(false);
     }
@@ -74,6 +87,24 @@ export const Playground: React.FC = () => {
       />
 
       <div className="main-content">
+        {/* Isolated Primitive Demonstration Notice Banner */}
+        <div style={{
+          padding: '12px 16px',
+          marginBottom: 20,
+          borderRadius: 8,
+          background: '#fffbeb',
+          border: '1px solid #fde68a',
+          color: '#92400e',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+        }}>
+          <AlertTriangle size={20} color="#d97706" style={{ flexShrink: 0 }} />
+          <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+            <strong>Cryptographic Primitive Demonstration:</strong> This interactive simulator executes authentic post-quantum cryptographic primitives (ML-KEM-512, X25519, AES-256-GCM) in an isolated evaluation environment. It is an isolated primitive verification tool and does <em>not</em> represent a complete integrated gateway session lifecycle, mutual device authentication handshake, or active cloud telemetry ingestion.
+          </div>
+        </div>
+
         <div className="grid-2" style={{ alignItems: 'start', marginBottom: 24 }}>
           {/* Input Configuration Card */}
           <div className="qeris-card">
@@ -98,7 +129,7 @@ export const Playground: React.FC = () => {
                 >
                   {devices.map(d => (
                     <option key={d.device_id} value={d.device_id}>
-                      {d.device_id} ({d.supported_modes.join(', ')})
+                      {displayDeviceName(d.device_id)} ({d.supported_modes.join(', ')})
                     </option>
                   ))}
                 </select>

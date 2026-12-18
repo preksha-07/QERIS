@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Final, Any
+
+# Sentinel object to detect omitted admin_api_key
+_ADMIN_API_KEY_SENTINEL = object()
 
 # Base directories
 S2_DIR: Final[Path] = Path(__file__).resolve().parent
@@ -232,7 +235,7 @@ class GatewayConfig:
         cloud_forward_timeout_s: float = DEFAULT_CLOUD_FORWARD_TIMEOUT_S,
         cloud_url: str = DEFAULT_CLOUD_URL,
         cloud_ca_cert: Optional[str] = DEFAULT_CLOUD_CA_CERT,
-        admin_api_key: Optional[str] = None,
+        admin_api_key: Optional[str] = _ADMIN_API_KEY_SENTINEL,
         policy_db_path: str = DEFAULT_POLICY_DB_PATH,
         registry_db_path: str = DEFAULT_REGISTRY_DB_PATH,
         cloud_db_path: str = DEFAULT_CLOUD_DB_PATH,
@@ -249,7 +252,7 @@ class GatewayConfig:
         self.cloud_forward_timeout_s = float(cloud_forward_timeout_s)
         self.cloud_url = cloud_url
         self.cloud_ca_cert = cloud_ca_cert
-        self.admin_api_key = admin_api_key if admin_api_key is not None else DEFAULT_ADMIN_API_KEY
+        self.admin_api_key = admin_api_key if admin_api_key is not _ADMIN_API_KEY_SENTINEL else DEFAULT_ADMIN_API_KEY
         self.policy_db_path = policy_db_path
         self.registry_db_path = registry_db_path
         self.cloud_db_path = cloud_db_path

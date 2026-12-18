@@ -1,0 +1,129 @@
+{
+  "rule_version": "qeris-demo-rules-v1",
+  "notes": "Illustrative demonstration-only configuration for multi-reading batching and four-class classification. Accounts for 10-bit Arduino Uno ADC (0-1023) vs 12-bit ESP32 ADC (0-4095). Thresholds are NOT calibrated real-world safety limits and must be calibrated before operational use.",
+  "batching": {
+    "batch_size": 3,
+    "flush_window_seconds": 10.0,
+    "is_demo_default": true
+  },
+  "default_classification": "LOW",
+  "rules": [
+    {
+      "rule_id": "demo_arduino_10bit_medium",
+      "device_ids": ["arduino_mq2_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 300,
+      "classification": "MEDIUM"
+    },
+    {
+      "rule_id": "demo_arduino_10bit_high",
+      "device_ids": ["arduino_mq2_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 600,
+      "classification": "HIGH"
+    },
+    {
+      "rule_id": "demo_arduino_10bit_critical",
+      "device_ids": ["arduino_mq2_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 850,
+      "classification": "CRITICAL"
+    },
+    {
+      "rule_id": "demo_esp32_12bit_medium",
+      "exclude_device_ids": ["arduino_mq2_01", "dev_esp32_constrained_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 600,
+      "classification": "MEDIUM"
+    },
+    {
+      "rule_id": "demo_esp32_12bit_high",
+      "exclude_device_ids": ["arduino_mq2_01", "dev_esp32_constrained_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 1500,
+      "classification": "HIGH"
+    },
+    {
+      "rule_id": "demo_esp32_12bit_critical",
+      "exclude_device_ids": ["arduino_mq2_01", "dev_esp32_constrained_01"],
+      "field": "raw_adc",
+      "operator": "gte",
+      "value": 2500,
+      "classification": "CRITICAL"
+    },
+    {
+      "rule_id": "demo_mpu6050_gyro_medium",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "gyro_mag",
+      "operator": "gt",
+      "value": 30.0,
+      "classification": "MEDIUM"
+    },
+    {
+      "rule_id": "demo_mpu6050_gyro_high",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "gyro_mag",
+      "operator": "gt",
+      "value": 120.0,
+      "classification": "HIGH"
+    },
+    {
+      "rule_id": "demo_status_fault_critical",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "status",
+      "operator": "eq",
+      "value": "DISCONNECTED_OR_FAULT",
+      "classification": "CRITICAL"
+    },
+    {
+      "rule_id": "demo_status_warming_medium",
+      "field": "status",
+      "operator": "eq",
+      "value": "WARMING_UP",
+      "classification": "MEDIUM"
+    },
+    {
+      "rule_id": "demo_status_disconnected_high",
+      "field": "status",
+      "operator": "eq",
+      "value": "DISCONNECTED_OR_LOW",
+      "classification": "HIGH"
+    },
+    {
+      "rule_id": "demo_status_saturated_critical",
+      "field": "status",
+      "operator": "eq",
+      "value": "SATURATED_OR_SHORT",
+      "classification": "CRITICAL"
+    },
+    {
+      "rule_id": "demo_mpu6050_motion_medium",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "motion_class",
+      "operator": "eq",
+      "value": "MEDIUM",
+      "classification": "MEDIUM"
+    },
+    {
+      "rule_id": "demo_mpu6050_motion_high",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "motion_class",
+      "operator": "eq",
+      "value": "HIGH",
+      "classification": "HIGH"
+    },
+    {
+      "rule_id": "demo_mpu6050_motion_critical",
+      "device_ids": ["dev_esp32_constrained_01"],
+      "field": "motion_class",
+      "operator": "eq",
+      "value": "CRITICAL",
+      "classification": "CRITICAL"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollText, Search } from 'lucide-react';
-import { getAuditLogs } from '../services/api';
+import { getAuditLogs, displayDeviceName } from '../services/api';
 import { FlowDetailModal } from '../components/FlowDetailModal';
 import { DecisionBadge, ModeBadge, SensitivityBadge } from '../components/SecurityBadge';
 import type { AuditLog, Decision, Sensitivity } from '../types/qeris';
@@ -24,7 +24,8 @@ export const AuditLogs: React.FC = () => {
     const matchSearch =
       !search ||
       log.flow_id.toLowerCase().includes(search.toLowerCase()) ||
-      log.device_id.toLowerCase().includes(search.toLowerCase());
+      log.device_id.toLowerCase().includes(search.toLowerCase()) ||
+      displayDeviceName(log.device_id).toLowerCase().includes(search.toLowerCase());
     const matchDecision =
       decisionFilter === 'ALL' || log.decision === decisionFilter;
     const matchSensitivity =
@@ -145,7 +146,7 @@ export const AuditLogs: React.FC = () => {
                         {formatTime(log.timestamp)}
                       </td>
                       <td className="mono" style={{ color: 'var(--text-secondary)' }}>
-                        {log.device_id}
+                        {displayDeviceName(log.device_id)}
                       </td>
                       <td className="mono">{log.flow_id}</td>
                       <td>

@@ -133,6 +133,50 @@ def integration_env(tmp_path):
     }
 
 
+def _admit_and_activate_s123(client, device_id: str, flow_id: str, mode: str, profile: str, cred: Ed25519DeviceCredential):
+    from qeris.s2.crypto_adapter import client_generate_key_share, client_derive_session_key
+    c_share, c_state = client_generate_key_share(mode)
+    resp_init = client.post("/api/v1/handshake/initiate", json={
+        "device_id": device_id,
+        "flow_id": flow_id,
+        "supported_profiles": [profile],
+        "client_key_share_hex": c_share.hex(),
+    })
+    assert resp_init.status_code == 200, resp_init.text
+    d = resp_init.json()
+    assert d["decision"] == "ALLOW"
+
+    key, _ = client_derive_session_key(
+        mode,
+        bytes.fromhex(d["server_key_share_hex"]),
+        c_state,
+        device_id=device_id,
+        flow_id=flow_id,
+        sensitivity=d["sensitivity"],
+        policy_version=d["policy_version"],
+        expected_handshake_id=d["handshake_id"],
+    )
+    ts = int(time.time())
+    sig = cred.sign_authentication_message(
+        device_id=device_id,
+        handshake_id=d["handshake_id"],
+        challenge_nonce=bytes.fromhex(d["challenge_nonce_hex"]),
+        timestamp=ts,
+    )
+    resp_comp = client.post("/api/v1/handshake/complete", json={
+        "authorization_id": d["authorization_id"],
+        "device_id": device_id,
+        "flow_id": flow_id,
+        "negotiated_profile": profile,
+        "handshake_id": d["handshake_id"],
+        "challenge_nonce_hex": d["challenge_nonce_hex"],
+        "timestamp": ts,
+        "signature_hex": sig.hex(),
+    })
+    assert resp_comp.status_code == 200, resp_comp.text
+    return resp_comp.json()["session_id"], key
+
+
 def test_integration_pqc_full_roundtrip(integration_env):
     """Test 1: Full PQC roundtrip with Ed25519 device auth, ML-KEM exchange, and S1 MessageEncryptor."""
     client = integration_env["client"]
@@ -182,25 +226,10 @@ def test_integration_pqc_full_roundtrip(integration_env):
     assert resp_auth.status_code == 200
     assert resp_auth.json()["status"] == "AUTH_SUCCESS"
 
-    # 5. Handshake initiate & complete
-    resp_init = client.post("/api/v1/handshake/initiate", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "offered_modes": ["PQC"],
-        "offered_profiles": ["PQC_MLKEM512_AESGCM"],
-    })
-    assert resp_init.status_code == 200
-    assert resp_init.json()["decision"] == "ALLOW"
-
-    resp_comp = client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "PQC_MLKEM512_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": handshake_id,
-    })
-    assert resp_comp.status_code == 200
-    session_id = resp_comp.json()["session_id"]
+    # 5. Handshake initiate & complete (admission-first + Ed25519 auth + real PQC KEM)
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "PQC", "PQC_MLKEM512_AESGCM", dev_cred
+    )
 
     # 6. Device encrypts telemetry via S1 MessageEncryptor
     ctx = MessageContext(device_id=device_id, flow_id=flow_id, sensitivity_tier="CRITICAL", policy_version=1)
@@ -230,6 +259,7 @@ def test_integration_classical_full_roundtrip(integration_env):
 
     device_id = "classical_sensor_01"
     flow_id = "telemetry_low"
+    cred = Ed25519DeviceCredential()
 
     registry.register_device(DeviceCapabilityProfile(
         device_id=device_id,
@@ -237,18 +267,12 @@ def test_integration_classical_full_roundtrip(integration_env):
         supported_security_profiles=["CLASSICAL_ECDH_AESGCM"],
         ram_bytes_available=320 * 1024,
         max_packet_size_mtu=1280,
+        ed25519_public_key_hex=cred.public_key_hex,
     ))
 
-    key, hid = perform_kem_exchange("CLASSICAL", device_id=device_id, flow_id=flow_id, sensitivity="LOW", policy_version=1)
-
-    resp_comp = client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "CLASSICAL_ECDH_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": hid,
-    })
-    assert resp_comp.status_code == 200
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "CLASSICAL", "CLASSICAL_ECDH_AESGCM", cred
+    )
 
     ctx = MessageContext(device_id=device_id, flow_id=flow_id, sensitivity_tier="LOW", policy_version=1)
     enc = MessageEncryptor(session_key=key, context=ctx)
@@ -257,7 +281,7 @@ def test_integration_classical_full_roundtrip(integration_env):
     resp_tel = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": wire.hex(),
     })
     assert resp_tel.status_code == 200
@@ -271,6 +295,7 @@ def test_integration_hybrid_full_roundtrip(integration_env):
 
     device_id = "hybrid_sensor_01"
     flow_id = "telemetry_high"
+    cred = Ed25519DeviceCredential()
 
     registry.register_device(DeviceCapabilityProfile(
         device_id=device_id,
@@ -278,18 +303,12 @@ def test_integration_hybrid_full_roundtrip(integration_env):
         supported_security_profiles=["HYBRID_X25519_MLKEM_AESGCM"],
         ram_bytes_available=320 * 1024,
         max_packet_size_mtu=3000,
+        ed25519_public_key_hex=cred.public_key_hex,
     ))
 
-    key, hid = perform_kem_exchange("HYBRID", device_id=device_id, flow_id=flow_id, sensitivity="HIGH", policy_version=1)
-
-    resp_comp = client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "HYBRID_X25519_MLKEM_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": hid,
-    })
-    assert resp_comp.status_code == 200
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "HYBRID", "HYBRID_X25519_MLKEM_AESGCM", cred
+    )
 
     ctx = MessageContext(device_id=device_id, flow_id=flow_id, sensitivity_tier="HIGH", policy_version=1)
     enc = MessageEncryptor(session_key=key, context=ctx)
@@ -298,7 +317,7 @@ def test_integration_hybrid_full_roundtrip(integration_env):
     resp_tel = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": wire.hex(),
     })
     assert resp_tel.status_code == 200
@@ -399,7 +418,7 @@ def test_integration_quarantined_device(integration_env):
     resp = client.post("/api/v1/handshake/initiate", json={
         "device_id": device_id,
         "flow_id": "telemetry_critical",
-        "offered_modes": ["PQC"],
+        "supported_profiles": ["PQC"],
     })
     assert resp.status_code == 403
     assert resp.json()["decision"] == "REJECT"
@@ -413,21 +432,18 @@ def test_integration_tampered_aead_tag_rejected(integration_env):
 
     device_id = "dev_tamper_msg"
     flow_id = "telemetry_critical"
+    cred = Ed25519DeviceCredential()
 
     registry.register_device(DeviceCapabilityProfile(
         device_id=device_id,
         supported_modes=["PQC"],
         supported_security_profiles=["PQC_MLKEM512_AESGCM"],
+        ed25519_public_key_hex=cred.public_key_hex,
     ))
 
-    key, hid = perform_kem_exchange("PQC", device_id=device_id, flow_id=flow_id, sensitivity="CRITICAL", policy_version=1)
-    client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "PQC_MLKEM512_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": hid,
-    })
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "PQC", "PQC_MLKEM512_AESGCM", cred
+    )
 
     ctx = MessageContext(device_id=device_id, flow_id=flow_id, sensitivity_tier="CRITICAL", policy_version=1)
     enc = MessageEncryptor(session_key=key, context=ctx)
@@ -437,7 +453,7 @@ def test_integration_tampered_aead_tag_rejected(integration_env):
     resp = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": bytes(wire).hex(),
     })
     assert resp.status_code == 400
@@ -451,21 +467,18 @@ def test_integration_replayed_envelope_rejected(integration_env):
 
     device_id = "dev_replay_msg"
     flow_id = "telemetry_critical"
+    cred = Ed25519DeviceCredential()
 
     registry.register_device(DeviceCapabilityProfile(
         device_id=device_id,
         supported_modes=["PQC"],
         supported_security_profiles=["PQC_MLKEM512_AESGCM"],
+        ed25519_public_key_hex=cred.public_key_hex,
     ))
 
-    key, hid = perform_kem_exchange("PQC", device_id=device_id, flow_id=flow_id, sensitivity="CRITICAL", policy_version=1)
-    client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "PQC_MLKEM512_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": hid,
-    })
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "PQC", "PQC_MLKEM512_AESGCM", cred
+    )
 
     ctx = MessageContext(device_id=device_id, flow_id=flow_id, sensitivity_tier="CRITICAL", policy_version=1)
     enc = MessageEncryptor(session_key=key, context=ctx)
@@ -475,7 +488,7 @@ def test_integration_replayed_envelope_rejected(integration_env):
     r1 = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": wire_hex,
     })
     assert r1.status_code == 200
@@ -484,7 +497,7 @@ def test_integration_replayed_envelope_rejected(integration_env):
     r2 = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": wire_hex,
     })
     assert r2.status_code == 400
@@ -501,21 +514,18 @@ def test_integration_policy_epoch_guard_dec4(integration_env):
 
     device_id = "dev_epoch_guard"
     flow_id = "telemetry_low"
+    cred = Ed25519DeviceCredential()
 
     registry.register_device(DeviceCapabilityProfile(
         device_id=device_id,
         supported_modes=["CLASSICAL"],
         supported_security_profiles=["CLASSICAL_ECDH_AESGCM"],
+        ed25519_public_key_hex=cred.public_key_hex,
     ))
 
-    key, hid = perform_kem_exchange("CLASSICAL", device_id=device_id, flow_id=flow_id, sensitivity="LOW", policy_version=1)
-    client.post("/api/v1/handshake/complete", json={
-        "device_id": device_id,
-        "flow_id": flow_id,
-        "negotiated_profile": "CLASSICAL_ECDH_AESGCM",
-        "session_key_hex": key.hex(),
-        "handshake_id": hid,
-    })
+    session_id, key = _admit_and_activate_s123(
+        client, device_id, flow_id, "CLASSICAL", "CLASSICAL_ECDH_AESGCM", cred
+    )
 
     # Policy update to v2 that raises floor and REMOVES telemetry_low
     doc_v2 = PolicyDocumentModel(
@@ -553,7 +563,7 @@ def test_integration_policy_epoch_guard_dec4(integration_env):
     resp_tel = client.post("/api/v1/telemetry", json={
         "device_id": device_id,
         "flow_id": flow_id,
-        "payload": None,
+        "session_id": session_id,
         "encrypted_envelope_hex": wire.hex(),
     })
     assert resp_tel.status_code == 403
@@ -591,7 +601,8 @@ def test_integration_structured_device_event_logging():
 def test_integration_policy_bridge_s1_envelope(integration_env):
     """Test 11: S1 5-field policy envelope is parsed, verified, converted to S2 model, and activated."""
     from qeris.policy.signed_policy import sign_policy, SignedPolicyEnvelope
-    import oqs
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import mldsa
 
     priv_pem = integration_env["priv_pem"]
     trusted_auths = integration_env["trusted_auths"]
@@ -599,8 +610,11 @@ def test_integration_policy_bridge_s1_envelope(integration_env):
     client = integration_env["client"]
 
     # Generate an ML-DSA-65 signer for S1
-    sig_instance = oqs.Signature("ML-DSA-65")
-    s1_pub_bytes = sig_instance.generate_keypair()
+    sig_instance = mldsa.MLDSA65PrivateKey.generate()
+    s1_pub_bytes = sig_instance.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
     trusted_s1 = {"S1-AUTHORITY-01": s1_pub_bytes.hex()}
 
     s1_policy_dict = {

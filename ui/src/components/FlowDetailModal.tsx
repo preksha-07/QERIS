@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AuditLog } from '../types/qeris';
+import { displayDeviceName } from '../services/api';
 import { X } from 'lucide-react';
 import { DecisionBadge, ModeBadge, SensitivityBadge } from './SecurityBadge';
 
@@ -38,7 +39,7 @@ export const FlowDetailModal: React.FC<FlowDetailModalProps> = ({
           </div>
           <div className="modal-row">
             <span className="modal-key">Device</span>
-            <span className="modal-val">{log.device_id}</span>
+            <span className="modal-val">{displayDeviceName(log.device_id)}</span>
           </div>
           <div className="modal-row">
             <span className="modal-key">Sensitivity</span>

@@ -77,3 +77,16 @@ This engineering task performed the necessary backend alignments, frontend repai
 3. **Docker Daemon Status**:
    - Inspected CLI (v29.8.2). Daemon connection to `//./pipe/dockerDesktopLinuxEngine` failed.
    - Factual finding: Documented as **NOT VERIFIED AT RUNTIME** due to daemon unavailability.
+
+---
+
+## 4. Final Pre-S4 Remediation (Checkpointed in `FINAL_PRE_S4_REMEDIATION.md`)
+
+Following the independent verification audit (`INDEPENDENT_REPAIR_VERIFICATION.md`), final pre-S4 remediations were implemented:
+- **D1**: Admin key contained to local dev/demo scope; production bundle silent fallback disabled.
+- **D2**: Replaced empty array catch fallbacks with typed `ApiError` and explicit 4-state lifecycle (Loading, Populated, Legitimate Empty, Unavailable) across Devices, Security, Policies, and Flows.
+- **D3**: Playground prominently labeled as an isolated cryptographic primitive verification tool.
+- **D4**: Removed unauthenticated `/security-events` route; canonical `/api/v1/admin/security-events` protected with fail-secure authentication.
+- **D5**: Policies UI updated with dynamic signature algorithm (`ML-DSA-65`) and verification badges.
+
+See `docs/validation/FINAL_PRE_S4_REMEDIATION.md` for full verification details.

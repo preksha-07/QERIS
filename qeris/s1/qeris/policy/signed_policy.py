@@ -40,7 +40,8 @@ from collections.abc import Container, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
-import oqs
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric import mldsa
 
 from .serialization import (
     CANONICAL_POLICY_FIELDS,
@@ -278,7 +279,7 @@ def validate_policy_structure(
 
 def sign_policy(
     policy_data: Mapping[str, Any],
-    signer: oqs.Signature | bytes,
+    signer: mldsa.MLDSA65PrivateKey | bytes,
     sig_alg: str = DEFAULT_SIG_ALG,
 ) -> tuple[bytes, bytes]:
     """Serializes canonical 5-field policy data, applies domain separation, and signs it using ML-DSA-65.
@@ -288,7 +289,7 @@ def sign_policy(
 
     Args:
         policy_data: 5-field canonical policy mapping.
-        signer: Active oqs.Signature object with private key loaded, or raw private key bytes.
+        signer: Active MLDSA65PrivateKey object, or raw 32-byte private seed bytes.
         sig_alg: Cryptographic signature algorithm name (default: 'ML-DSA-65').
 
     Returns:
@@ -297,27 +298,26 @@ def sign_policy(
             signature: Raw cryptographic signature bytes.
     """
     validate_policy_structure(policy_data, raise_exception=True)
+    if sig_alg != DEFAULT_SIG_ALG:
+        raise ValueError(f"Unsupported signing algorithm: {sig_alg!r}")
     signed_bytes = DOMAIN_SEPARATION_LABEL + serialize_policy_to_bytes(policy_data)
 
-    if isinstance(signer, oqs.Signature):
+    if isinstance(signer, mldsa.MLDSA65PrivateKey):
         signature = signer.sign(signed_bytes)
         return signed_bytes, signature
     elif isinstance(signer, (bytes, bytearray)):
-        sig_instance = None
-        try:
-            sig_instance = oqs.Signature(sig_alg, secret_key=bytes(signer))
-            signature = sig_instance.sign(signed_bytes)
-            return signed_bytes, signature
-        finally:
-            if sig_instance is not None:
-                sig_instance.free()
+        sk_obj = mldsa.MLDSA65PrivateKey.from_seed_bytes(bytes(signer))
+        signature = sk_obj.sign(signed_bytes)
+        return signed_bytes, signature
     else:
-        raise TypeError(f"Signer must be an oqs.Signature or raw secret key bytes, got {type(signer).__name__}")
+        raise TypeError(
+            f"Signer must be an MLDSA65PrivateKey or raw secret seed bytes, got {type(signer).__name__}"
+        )
 
 
 def create_signed_envelope(
     policy_data: Mapping[str, Any],
-    signer: oqs.Signature | bytes,
+    signer: mldsa.MLDSA65PrivateKey | bytes,
     sig_alg: str = DEFAULT_SIG_ALG,
 ) -> dict[str, Any]:
     """Creates a signed policy envelope containing the 5-field policy, sig_alg, and hex signature."""
@@ -493,34 +493,29 @@ def verify_policy(
             f"Algorithm '{effective_sig_alg}' is not in allowed algorithms: {sorted(normalized_allowed)}",
         )
 
-    enabled_sigs = oqs.get_enabled_sig_mechanisms()
-    if effective_sig_alg not in enabled_sigs:
+    if effective_sig_alg != DEFAULT_SIG_ALG or not hasattr(mldsa, "MLDSA65PublicKey"):
         return PolicyVerificationResult(
             False,
             PolicyVerificationStatus.UNSUPPORTED_ALGORITHM,
-            f"Algorithm '{effective_sig_alg}' is not enabled in liboqs.",
+            f"Algorithm '{effective_sig_alg}' is not supported by cryptography ML-DSA backend.",
         )
 
     # 6. Cryptographic signature verification over domain-separated bytes
-    sig_verifier = None
     try:
-        sig_verifier = oqs.Signature(effective_sig_alg)
-        is_crypto_valid = sig_verifier.verify(signed_bytes, effective_sig, resolved_public_key)
-        if not is_crypto_valid:
-            return PolicyVerificationResult(
-                False,
-                PolicyVerificationStatus.INVALID_SIGNATURE,
-                "Cryptographic signature verification returned False (tampered policy, invalid domain prefix, or signature mismatch).",
-            )
+        pub_key_obj = mldsa.MLDSA65PublicKey.from_public_bytes(resolved_public_key)
+        pub_key_obj.verify(effective_sig, signed_bytes)
+    except InvalidSignature:
+        return PolicyVerificationResult(
+            False,
+            PolicyVerificationStatus.INVALID_SIGNATURE,
+            "Cryptographic signature verification failed (tampered policy, invalid domain prefix, or signature mismatch).",
+        )
     except Exception as exc:
         return PolicyVerificationResult(
             False,
             PolicyVerificationStatus.INVALID_SIGNATURE,
             f"Cryptographic verification error: {exc}",
         )
-    finally:
-        if sig_verifier is not None:
-            sig_verifier.free()
 
     # 7. Monotonic version check (Anti-rollback)
     # Strictly evaluated AFTER signature verification proves authentic origin

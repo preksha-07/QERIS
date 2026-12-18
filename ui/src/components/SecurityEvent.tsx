@@ -2,6 +2,7 @@ import React from 'react';
 import type { SecurityEvent } from '../types/qeris';
 import { ShieldX, AlertTriangle } from 'lucide-react';
 import { DecisionBadge, ModeBadge, SensitivityBadge } from './SecurityBadge';
+import { displayDeviceName } from '../services/api';
 
 interface SecurityEventCardProps {
   event: SecurityEvent;
@@ -62,7 +63,7 @@ export const SecurityEventCard: React.FC<SecurityEventCardProps> = ({
         </div>
         <div className="security-event-row">
           <span className="security-event-key">Device</span>
-          <span className="security-event-val">{event.device_id}</span>
+          <span className="security-event-val">{displayDeviceName(event.device_id)}</span>
         </div>
         <div className="security-event-row">
           <span className="security-event-key">Sensitivity</span>

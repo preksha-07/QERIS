@@ -1,3 +1,4 @@
+import { getGatewayStatus } from './services/api';
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
@@ -10,7 +11,6 @@ import { Policies } from './pages/Policies';
 import { Security } from './pages/Security';
 import { CloudMonitor } from './pages/Cloud';
 import { Reports } from './pages/Reports';
-import { getGatewayStatus } from './services/api';
 import type { GatewayStatus } from './types/qeris';
 
 function App() {

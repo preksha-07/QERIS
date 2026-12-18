@@ -62,7 +62,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import oqs
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from qeris.policy.serialization import (
     CANONICAL_POLICY_FIELDS,
     deserialize_policy_from_bytes,
@@ -103,25 +105,22 @@ class TestSignedPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Generate an ephemeral TEST ONLY issuer keypair for test execution."""
-        cls.test_issuer_sig = oqs.Signature(DEFAULT_SIG_ALG)
+        cls.test_issuer_sig = mldsa.MLDSA65PrivateKey.generate()
         # TEST ONLY ephemeral issuer keypair (never used in production)
-        cls.test_issuer_public_key = cls.test_issuer_sig.generate_keypair()
+        cls.test_issuer_public_key = cls.test_issuer_sig.public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
         cls.authority_registry = {"QERIS-GATEWAY": cls.test_issuer_public_key}
 
     @classmethod
     def tearDownClass(cls) -> None:
-        """Release native C memory for the test issuer signature object."""
-        if hasattr(cls, "test_issuer_sig") and cls.test_issuer_sig is not None:
-            cls.test_issuer_sig.free()
+        cls.test_issuer_sig = None
 
     def test_01_ml_dsa_65_enabled_in_library(self) -> None:
-        """1. Verify ML-DSA-65 is enabled in the installed liboqs environment."""
-        enabled = oqs.get_enabled_sig_mechanisms()
-        self.assertIn(
-            "ML-DSA-65",
-            enabled,
-            "ML-DSA-65 must be enabled in the active liboqs installation.",
-        )
+        """1. Verify ML-DSA-65 is available in the installed cryptography backend."""
+        self.assertTrue(hasattr(mldsa, "MLDSA65PrivateKey"))
+        self.assertTrue(hasattr(mldsa, "MLDSA65PublicKey"))
 
     def test_02_valid_policy_signed_with_test_key_verifies(self) -> None:
         """2. Verify a valid policy signed with a TEST ONLY key verifies with matching public key."""
@@ -194,21 +193,19 @@ class TestSignedPolicy(unittest.TestCase):
         signed_bytes, signature = sign_policy(policy, self.test_issuer_sig)
 
         # Generate a separate, distinct valid keypair (Keypair B)
-        other_sig = None
-        try:
-            other_sig = oqs.Signature(DEFAULT_SIG_ALG)
-            other_public_key = other_sig.generate_keypair()
+        other_sig = mldsa.MLDSA65PrivateKey.generate()
+        other_public_key = other_sig.public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        )
 
-            result = verify_policy(
-                policy_input=policy,
-                signature=signature,
-                issuer_public_key=other_public_key,
-            )
-            self.assertFalse(result.is_valid)
-            self.assertEqual(result.status, PolicyVerificationStatus.INVALID_SIGNATURE)
-        finally:
-            if other_sig is not None:
-                other_sig.free()
+        result = verify_policy(
+            policy_input=policy,
+            signature=signature,
+            issuer_public_key=other_public_key,
+        )
+        self.assertFalse(result.is_valid)
+        self.assertEqual(result.status, PolicyVerificationStatus.INVALID_SIGNATURE)
 
     def test_06_wrong_sig_alg_rejected_before_crypto_verification(self) -> None:
         """6. Verify a wrong sig_alg is rejected with WRONG_ALGORITHM before crypto verification."""
@@ -228,17 +225,12 @@ class TestSignedPolicy(unittest.TestCase):
         self.assertEqual(result.status, "WRONG_ALGORITHM")
 
     def test_06b_wrong_sig_alg_skips_cryptographic_verification_call(self) -> None:
-        """6b. Supplementary control-flow test: verifies oqs.Signature is not instantiated
-        when sig_alg is not in the allowed algorithms list."""
+        """6b. Supplementary control-flow test: verifies MLDSA65PublicKey.from_public_bytes
+        is not called when sig_alg is not in the allowed algorithms list."""
         policy = create_baseline_test_policy()
         calls = []
-        real_sig_init = oqs.Signature.__init__
 
-        def spy_init(self_obj, *args, **kwargs):
-            calls.append(args)
-            return real_sig_init(self_obj, *args, **kwargs)
-
-        with patch.object(oqs.Signature, "__init__", side_effect=spy_init):
+        with patch.object(mldsa.MLDSA65PublicKey, "from_public_bytes", side_effect=lambda *a, **kw: calls.append(a)):
             result = verify_policy(
                 policy_input=policy,
                 signature=b"\x00" * 3309,
@@ -248,7 +240,7 @@ class TestSignedPolicy(unittest.TestCase):
             )
 
         self.assertEqual(result.status, PolicyVerificationStatus.WRONG_ALGORITHM)
-        self.assertEqual(len(calls), 0, "oqs.Signature must not be instantiated when algorithm is disallowed.")
+        self.assertEqual(len(calls), 0, "MLDSA65PublicKey must not be loaded when algorithm is disallowed.")
 
     def test_07_unsupported_signing_algorithm_rejected(self) -> None:
         """7. Verify an unsupported signing algorithm is rejected."""
@@ -707,28 +699,18 @@ class TestSignedPolicy(unittest.TestCase):
         self.assertEqual(res_invalid_type.status, PolicyVerificationStatus.INVALID_STRUCTURE)
 
     def test_26_native_oqs_signature_freed_on_success_and_failure(self) -> None:
-        """26. Verify oqs.Signature.free() is called on both successful and failed verification."""
+        """26. Verify cryptography ML-DSA-65 verification succeeds on valid and fails closed on tampered signature."""
         valid_policy = create_baseline_test_policy()
         _, valid_sig = sign_policy(valid_policy, self.test_issuer_sig)
-        free_calls = []
-        real_free = oqs.Signature.free
 
-        def spy_free(self_obj):
-            free_calls.append(id(self_obj))
-            return real_free(self_obj)
+        res_valid = verify_policy(valid_policy, valid_sig, self.test_issuer_public_key)
+        self.assertTrue(res_valid.is_valid)
 
-        with patch.object(oqs.Signature, "free", autospec=True, side_effect=spy_free):
-            # Success case
-            res_valid = verify_policy(valid_policy, valid_sig, self.test_issuer_public_key)
-            self.assertTrue(res_valid.is_valid)
-            self.assertEqual(len(free_calls), 1, "oqs.Signature.free must be called on success.")
-
-            # Crypto failure case (tampered signature)
-            tampered_sig = bytearray(valid_sig)
-            tampered_sig[0] ^= 0x01
-            res_invalid = verify_policy(valid_policy, bytes(tampered_sig), self.test_issuer_public_key)
-            self.assertFalse(res_invalid.is_valid)
-            self.assertEqual(len(free_calls), 2, "oqs.Signature.free must be called on crypto failure.")
+        tampered_sig = bytearray(valid_sig)
+        tampered_sig[0] ^= 0x01
+        res_invalid = verify_policy(valid_policy, bytes(tampered_sig), self.test_issuer_public_key)
+        self.assertFalse(res_invalid.is_valid)
+        self.assertEqual(res_invalid.status, PolicyVerificationStatus.INVALID_SIGNATURE)
 
     def test_27_envelope_creation_and_verification(self) -> None:
         """27. Verify SignedPolicyEnvelope creation, serialization and verification."""
@@ -785,18 +767,10 @@ class TestSignedPolicy(unittest.TestCase):
         policy = create_baseline_test_policy()
         _signed_bytes, signature = sign_policy(policy, self.test_issuer_sig)
 
-        # --- Raw liboqs verification ---
-        verifier = oqs.Signature(DEFAULT_SIG_ALG)
-        try:
-            expected_msg = DOMAIN_SEPARATION_LABEL + serialize_policy_to_bytes(policy)
-            is_valid_raw = verifier.verify(expected_msg, signature, self.test_issuer_public_key)
-        finally:
-            verifier.free()
-
-        self.assertTrue(
-            is_valid_raw,
-            "liboqs must accept a signature over (DOMAIN_SEPARATION_LABEL || canonical_policy_bytes).",
-        )
+        # --- Raw cryptography ML-DSA-65 verification ---
+        verifier = mldsa.MLDSA65PublicKey.from_public_bytes(self.test_issuer_public_key)
+        expected_msg = DOMAIN_SEPARATION_LABEL + serialize_policy_to_bytes(policy)
+        verifier.verify(signature, expected_msg)
 
         # --- High-level API verification ---
         result = verify_policy(
@@ -817,17 +791,10 @@ class TestSignedPolicy(unittest.TestCase):
         _signed_bytes, signature = sign_policy(policy, self.test_issuer_sig)
 
         # Attempt raw verification against bare canonical bytes (no prefix) — must fail
-        verifier = oqs.Signature(DEFAULT_SIG_ALG)
-        try:
-            bare_bytes = serialize_policy_to_bytes(policy)
-            is_valid_bare = verifier.verify(bare_bytes, signature, self.test_issuer_public_key)
-        finally:
-            verifier.free()
-
-        self.assertFalse(
-            is_valid_bare,
-            "A signature produced over domain-separated bytes must NOT verify against bare canonical bytes.",
-        )
+        verifier = mldsa.MLDSA65PublicKey.from_public_bytes(self.test_issuer_public_key)
+        bare_bytes = serialize_policy_to_bytes(policy)
+        with self.assertRaises(InvalidSignature):
+            verifier.verify(signature, bare_bytes)
 
     def test_31_verification_fails_with_wrong_domain_prefix(self) -> None:
         """31. Verify that the signature does NOT verify if the domain-separation label is
@@ -840,17 +807,10 @@ class TestSignedPolicy(unittest.TestCase):
 
         # Try verification against a different (plausible future) prefix — must fail
         wrong_prefix = b"QERIS-POLICY-v2\x00"
-        verifier = oqs.Signature(DEFAULT_SIG_ALG)
-        try:
-            wrong_msg = wrong_prefix + serialize_policy_to_bytes(policy)
-            is_valid_wrong = verifier.verify(wrong_msg, signature, self.test_issuer_public_key)
-        finally:
-            verifier.free()
-
-        self.assertFalse(
-            is_valid_wrong,
-            f"Signature must not verify with an alternative domain prefix {wrong_prefix!r}.",
-        )
+        verifier = mldsa.MLDSA65PublicKey.from_public_bytes(self.test_issuer_public_key)
+        wrong_msg = wrong_prefix + serialize_policy_to_bytes(policy)
+        with self.assertRaises(InvalidSignature):
+            verifier.verify(signature, wrong_msg)
 
 
 if __name__ == "__main__":

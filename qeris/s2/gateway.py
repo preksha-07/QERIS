@@ -20,6 +20,7 @@ from qeris.s2.config import (
     DEFAULT_AUTHORITY_ID,
     DEFAULT_GATEWAY_HOST,
     DEFAULT_GATEWAY_PORT,
+    GatewayConfig,
     SecurityProfile,
 )
 from qeris.s2.crypto_engine import generate_authority_keypair
@@ -99,9 +100,43 @@ _default_devices = [
             SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
             SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
             SecurityProfile.PQC_MLKEM512_AESGCM.value,
+            SecurityProfile.PQC_MLKEM768_AESGCM.value,
         ],
         ram_bytes_available=320 * 1024,
         max_packet_size_mtu=1280,
+        bridge_assisted=True,
+        crypto_endpoint="HOST_BRIDGE",
+        bridge_ram_bytes_available=1024 * 1024,
+        bridge_max_packet_size_mtu=1500,
+    ),
+    DeviceCapabilityProfile(
+        device_id="esp32_mq135_01",
+        device_class="esp32_devkit_v1",
+        supported_modes=["CLASSICAL"],
+        supported_security_profiles=[
+            SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
+        ],
+        ram_bytes_available=320 * 1024,
+        max_packet_size_mtu=1280,
+        bridge_assisted=True,
+        crypto_endpoint="HOST_BRIDGE",
+        bridge_ram_bytes_available=1024 * 1024,
+        bridge_max_packet_size_mtu=1500,
+    ),
+    DeviceCapabilityProfile(
+        device_id="arduino_mq2_01",
+        device_class="arduino_uno_r3",
+        supported_modes=["CLASSICAL", "HYBRID"],
+        supported_security_profiles=[
+            SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
+            SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+        ],
+        ram_bytes_available=2 * 1024,
+        max_packet_size_mtu=256,
+        bridge_assisted=True,
+        crypto_endpoint="HOST_BRIDGE",
+        bridge_ram_bytes_available=1024 * 1024,
+        bridge_max_packet_size_mtu=1500,
     ),
 ]
 
@@ -109,57 +144,142 @@ for dev in _default_devices:
     if not _registry.get_device(dev.device_id):
         _registry.register_device(dev)
 
-# Install default signed policy (Version 1) if store is empty
-if _policy_store.get_active_policy() is None:
-    _default_doc = PolicyDocumentModel(
-        authority_id=DEFAULT_AUTHORITY_ID,
-        policy_version=1,
-        policies={
-            "temperature_01": FlowPolicyModel(
-                flow_id="temperature_01",
-                device_scope=["*"],
-                sensitivity="LOW",
-                minimum_mode="CLASSICAL",
-                approved_security_profiles=[
-                    SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
-                    SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
-                    SecurityProfile.PQC_MLKEM512_AESGCM.value,
-                ],
-            ),
-            "patient_telemetry": FlowPolicyModel(
-                flow_id="patient_telemetry",
-                device_scope=["*"],
-                sensitivity="MEDIUM",
-                minimum_mode="HYBRID",
-                approved_security_profiles=[
-                    SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
-                    SecurityProfile.PQC_MLKEM512_AESGCM.value,
-                ],
-            ),
-            "emergency_stop": FlowPolicyModel(
-                flow_id="emergency_stop",
-                device_scope=["*"],
-                sensitivity="CRITICAL",
-                minimum_mode="PQC",
-                approved_security_profiles=[
-                    SecurityProfile.PQC_MLKEM512_AESGCM.value,
-                    SecurityProfile.PQC_MLKEM768_AESGCM.value,
-                ],
-            ),
-            "flow_critical_01": FlowPolicyModel(
-                flow_id="flow_critical_01",
-                device_scope=["*"],
-                sensitivity="CRITICAL",
-                minimum_mode="PQC",
-                approved_security_profiles=[
-                    SecurityProfile.PQC_MLKEM512_AESGCM.value,
-                    SecurityProfile.PQC_MLKEM768_AESGCM.value,
-                ],
-            ),
-        },
-    )
-    _default_envelope = sign_policy_document(_default_doc, _authority_priv_pem)
-    _policy_store.install_policy(_default_envelope, _trusted_authorities)
+def build_four_class_policies() -> dict[str, FlowPolicyModel]:
+    return {
+        "LOW": FlowPolicyModel(
+            flow_id="LOW",
+            device_scope=["*"],
+            sensitivity="LOW",
+            minimum_mode="CLASSICAL",
+            approved_security_profiles=[
+                SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
+                SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+        "MEDIUM": FlowPolicyModel(
+            flow_id="MEDIUM",
+            device_scope=["*"],
+            sensitivity="MEDIUM",
+            minimum_mode="HYBRID",
+            approved_security_profiles=[
+                SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+        "HIGH": FlowPolicyModel(
+            flow_id="HIGH",
+            device_scope=["*"],
+            sensitivity="HIGH",
+            minimum_mode="HYBRID",
+            approved_security_profiles=[
+                SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+        "CRITICAL": FlowPolicyModel(
+            flow_id="CRITICAL",
+            device_scope=["*"],
+            sensitivity="CRITICAL",
+            minimum_mode="PQC",
+            approved_security_profiles=[
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+    }
+
+
+def build_default_policies() -> dict[str, FlowPolicyModel]:
+    policies = build_four_class_policies()
+    policies.update({
+        "temperature_01": FlowPolicyModel(
+            flow_id="temperature_01",
+            device_scope=["*"],
+            sensitivity="LOW",
+            minimum_mode="CLASSICAL",
+            approved_security_profiles=[
+                SecurityProfile.CLASSICAL_ECDH_AESGCM.value,
+                SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+            ],
+        ),
+        "patient_telemetry": FlowPolicyModel(
+            flow_id="patient_telemetry",
+            device_scope=["*"],
+            sensitivity="MEDIUM",
+            minimum_mode="HYBRID",
+            approved_security_profiles=[
+                SecurityProfile.HYBRID_X25519_MLKEM_AESGCM.value,
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+            ],
+        ),
+        "emergency_stop": FlowPolicyModel(
+            flow_id="emergency_stop",
+            device_scope=["*"],
+            sensitivity="CRITICAL",
+            minimum_mode="PQC",
+            approved_security_profiles=[
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+        "flow_critical_01": FlowPolicyModel(
+            flow_id="flow_critical_01",
+            device_scope=["*"],
+            sensitivity="CRITICAL",
+            minimum_mode="PQC",
+            approved_security_profiles=[
+                SecurityProfile.PQC_MLKEM512_AESGCM.value,
+                SecurityProfile.PQC_MLKEM768_AESGCM.value,
+            ],
+        ),
+    })
+    return policies
+
+
+def ensure_four_class_policy(
+    policy_store: PolicyStore,
+    authority_priv_pem: bytes,
+    trusted_authorities: dict,
+    authority_id: str = DEFAULT_AUTHORITY_ID,
+) -> None:
+    """
+    Ensures both fresh and pre-existing SQLite PolicyStores contain the four
+    demonstration flow IDs (LOW, MEDIUM, HIGH, CRITICAL) while preserving
+    existing legacy flows, ML-DSA-65 verification, and anti-rollback versioning.
+    """
+    active = policy_store.get_active_policy()
+    if active is None:
+        doc = PolicyDocumentModel(
+            authority_id=authority_id,
+            policy_version=1,
+            policies=build_default_policies(),
+        )
+        env = sign_policy_document(doc, authority_priv_pem)
+        policy_store.install_policy(env, trusted_authorities)
+        return
+
+    four_class = build_four_class_policies()
+    missing = [k for k in four_class if k not in active.policy.policies]
+    if missing:
+        merged = dict(active.policy.policies)
+        for k in missing:
+            merged[k] = four_class[k]
+        doc = PolicyDocumentModel(
+            authority_id=active.policy.authority_id,
+            policy_version=active.policy.policy_version + 1,
+            policies=merged,
+        )
+        env = sign_policy_document(doc, authority_priv_pem)
+        policy_store.install_policy(env, trusted_authorities)
+
+
+# Install or upgrade signed policy to include LOW, MEDIUM, HIGH, CRITICAL + legacy flows
+ensure_four_class_policy(_policy_store, _authority_priv_pem, _trusted_authorities)
 
 # Configure gateway for live operation (defaulting to local dev key if unset)
 _gw_config = GatewayConfig(

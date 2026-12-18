@@ -27,7 +27,8 @@ import hmac
 import struct
 from typing import Final
 
-import oqs
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mlkem
 
 from qeris_classical.session_crypto import (
     derive_shared_secret as x25519_derive_shared_secret,
@@ -38,7 +39,7 @@ HYBRID_GROUP: Final[str] = "X25519MLKEM768"
 MLKEM_ALGORITHM: Final[str] = "ML-KEM-768"
 
 MLKEM768_PUBLIC_KEY_LENGTH: Final[int] = 1184
-MLKEM768_SECRET_KEY_LENGTH: Final[int] = 2400
+MLKEM768_SECRET_KEY_LENGTH: Final[int] = 64
 MLKEM768_CIPHERTEXT_LENGTH: Final[int] = 1088
 MLKEM768_SHARED_SECRET_LENGTH: Final[int] = 32
 
@@ -136,24 +137,25 @@ def _context_info(
 
 
 def _require_mlkem_enabled() -> None:
-    if MLKEM_ALGORITHM not in oqs.get_enabled_kem_mechanisms():
+    if not hasattr(mlkem, "MLKEM768PrivateKey") or not hasattr(mlkem, "MLKEM768PublicKey"):
         raise RuntimeError(
-            f"{MLKEM_ALGORITHM} is not enabled in this liboqs build. "
-            "Hybrid X25519MLKEM768 requires liboqs with ML-KEM-768 support."
+            f"{MLKEM_ALGORITHM} is not available in the installed cryptography backend."
         )
 
 
 def generate_hybrid_keypair() -> HybridKeyPair:
     """Generate fresh ML-KEM-768 and X25519 client ephemeral keypairs."""
     _require_mlkem_enabled()
-    kem = None
-    try:
-        kem = oqs.KeyEncapsulation(MLKEM_ALGORITHM)
-        mlkem_pk = bytes(kem.generate_keypair())
-        mlkem_sk = bytes(kem.export_secret_key())
-    finally:
-        if kem is not None:
-            kem.free()
+    sk_obj = mlkem.MLKEM768PrivateKey.generate()
+    mlkem_pk = sk_obj.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    mlkem_sk = sk_obj.private_bytes(
+        serialization.Encoding.Raw,
+        serialization.PrivateFormat.Raw,
+        serialization.NoEncryption(),
+    )
 
     x25519_pk, x25519_sk = x25519_generate_keypair()
     return HybridKeyPair(
@@ -181,13 +183,11 @@ def encapsulate_hybrid(client_key_share: bytes) -> HybridEncapsulation:
     client_x25519_pk = share[MLKEM768_PUBLIC_KEY_LENGTH:]
 
     _require_mlkem_enabled()
-    kem = None
     try:
-        kem = oqs.KeyEncapsulation(MLKEM_ALGORITHM)
-        ciphertext, mlkem_ss = kem.encap_secret(mlkem_pk)
-    finally:
-        if kem is not None:
-            kem.free()
+        pub_obj = mlkem.MLKEM768PublicKey.from_public_bytes(mlkem_pk)
+        mlkem_ss, ciphertext = pub_obj.encapsulate()
+    except ValueError as exc:
+        raise HybridCryptoInputError(f"Invalid ML-KEM-768 public key: {exc}") from exc
 
     ciphertext = _require_bytes(
         "ML-KEM-768 ciphertext", ciphertext, MLKEM768_CIPHERTEXT_LENGTH
@@ -229,15 +229,18 @@ def decapsulate_hybrid(
     server_x25519_pk = share[MLKEM768_CIPHERTEXT_LENGTH:]
 
     _require_mlkem_enabled()
-    kem = None
+    mlkem_sk = _require_bytes(
+        "ML-KEM-768 secret key",
+        client_keypair.mlkem_secret_key,
+        MLKEM768_SECRET_KEY_LENGTH,
+    )
     try:
-        kem = oqs.KeyEncapsulation(
-            MLKEM_ALGORITHM, secret_key=client_keypair.mlkem_secret_key
-        )
-        mlkem_ss = kem.decap_secret(mlkem_ciphertext)
-    finally:
-        if kem is not None:
-            kem.free()
+        sk_obj = mlkem.MLKEM768PrivateKey.from_seed_bytes(mlkem_sk)
+        mlkem_ss = sk_obj.decapsulate(mlkem_ciphertext)
+    except ValueError as exc:
+        raise HybridCryptoInputError(
+            f"Invalid ML-KEM-768 decapsulation input: {exc}"
+        ) from exc
 
     mlkem_ss = _require_bytes(
         "ML-KEM-768 shared secret", mlkem_ss, MLKEM768_SHARED_SECRET_LENGTH

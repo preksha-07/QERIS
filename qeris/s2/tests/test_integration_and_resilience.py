@@ -54,6 +54,8 @@ def integration_env(temp_dir, authority_keys):
     env = sign_policy_document(doc, authority_keys["priv_pem"])
     store.install_policy(env, trusted)
 
+    from qeris.device_auth import Ed25519DeviceCredential
+    cred_sensor = Ed25519DeviceCredential()
     registry = DeviceRegistry(db_path=reg_db)
     registry.register_device(
         DeviceCapabilityProfile(
@@ -66,6 +68,7 @@ def integration_env(temp_dir, authority_keys):
             ],
             ram_bytes_available=512 * 1024,
             max_packet_size_mtu=1500,
+            ed25519_public_key_hex=cred_sensor.public_key_hex,
         )
     )
 
@@ -100,8 +103,59 @@ def integration_env(temp_dir, authority_keys):
         config=config,
     )
 
+    gw_app.state.test_cred_sensor = cred_sensor
     gw_client = TestClient(gw_app, headers={"X-Admin-Key": config.admin_api_key})
     return gw_client, cloud_test_client, cloud_client, cloud_db, audit_log
+
+
+def _open_protected_session(gw_client, device_id: str = "sensor_node_01", flow_id: str = "telemetry_flow"):
+    import time
+    from qeris.s2.config import PROFILE_TO_MODE
+    from qeris.s2.crypto_adapter import client_generate_key_share, client_derive_session_key
+
+    cred = gw_client.app.state.test_cred_sensor
+    c_share, c_state = client_generate_key_share("PQC")
+    d = gw_client.post(
+        "/api/v1/handshake/initiate",
+        json={
+            "device_id": device_id,
+            "flow_id": flow_id,
+            "supported_profiles": ["PQC_MLKEM512_AESGCM"],
+            "client_key_share_hex": c_share.hex(),
+        },
+    ).json()
+    sel_mode = PROFILE_TO_MODE[d["selected_security_profile"]]
+    skey, _ = client_derive_session_key(
+        sel_mode,
+        bytes.fromhex(d["server_key_share_hex"]),
+        c_state,
+        device_id=device_id,
+        flow_id=flow_id,
+        sensitivity=d["sensitivity"],
+        policy_version=d["policy_version"],
+        expected_handshake_id=d["handshake_id"],
+    )
+    ts = int(time.time())
+    sig = cred.sign_authentication_message(
+        device_id=device_id,
+        handshake_id=d["handshake_id"],
+        challenge_nonce=bytes.fromhex(d["challenge_nonce_hex"]),
+        timestamp=ts,
+    )
+    sess = gw_client.post(
+        "/api/v1/handshake/complete",
+        json={
+            "authorization_id": d["authorization_id"],
+            "device_id": device_id,
+            "flow_id": flow_id,
+            "negotiated_profile": d["selected_security_profile"],
+            "handshake_id": d["handshake_id"],
+            "challenge_nonce_hex": d["challenge_nonce_hex"],
+            "timestamp": ts,
+            "signature_hex": sig.hex(),
+        },
+    ).json()
+    return sess, skey
 
 
 def test_health_check_endpoints_and_asgi_alias(integration_env):
@@ -132,15 +186,21 @@ def test_health_check_endpoints_and_asgi_alias(integration_env):
 
 def test_gateway_to_cloud_forwarding_and_storage(integration_env):
     """Verify live telemetry flow from gateway to cloud ingestion and database persistence."""
-    gw_client, cloud_client, _, cloud_db, _ = integration_env
+    import json
+    from qeris.secure_message import MessageContext, MessageEncryptor
 
+    gw_client, cloud_client, _, cloud_db, _ = integration_env
+    sess, skey = _open_protected_session(gw_client)
     payload = {"temperature_celsius": 24.8, "humidity_percent": 55.2}
+    ctx = MessageContext("sensor_node_01", "telemetry_flow", sess["sensitivity"], sess["policy_version"])
+    env_hex = MessageEncryptor(skey, ctx).encrypt(json.dumps(payload).encode()).hex()
     resp = gw_client.post(
         "/api/v1/telemetry",
         json={
             "device_id": "sensor_node_01",
             "flow_id": "telemetry_flow",
-            "payload": payload,
+            "session_id": sess["session_id"],
+            "encrypted_envelope_hex": env_hex,
             "run_id": "integration_test_run",
         },
     )
@@ -162,17 +222,24 @@ def test_gateway_to_cloud_forwarding_and_storage(integration_env):
 
 def test_cloud_failure_buffering_and_resilience(integration_env):
     """Verify gateway does NOT crash when cloud is offline; buffers in outage queue."""
+    import json
+    from qeris.secure_message import MessageContext, MessageEncryptor
+
     gw_client, _, client_obj, _, _ = integration_env
+    sess, skey = _open_protected_session(gw_client)
 
     # Simulate cloud failure by injecting failing mock handler
     client_obj._mock_cloud_handler = lambda msg: {"status": "FAILED", "detail": "Connection refused"}
 
+    ctx = MessageContext("sensor_node_01", "telemetry_flow", sess["sensitivity"], sess["policy_version"])
+    env_hex = MessageEncryptor(skey, ctx).encrypt(json.dumps({"reading": "offline_metric_01"}).encode()).hex()
     resp = gw_client.post(
         "/api/v1/telemetry",
         json={
             "device_id": "sensor_node_01",
             "flow_id": "telemetry_flow",
-            "payload": {"reading": "offline_metric_01"},
+            "session_id": sess["session_id"],
+            "encrypted_envelope_hex": env_hex,
         },
     )
     assert resp.status_code == 200
@@ -184,16 +251,23 @@ def test_cloud_failure_buffering_and_resilience(integration_env):
 
 def test_comprehensive_state_reset(integration_env):
     """Verify POST /api/v1/admin/reset clears rate limits, sessions, and cloud outage queue."""
+    import json
+    from qeris.secure_message import MessageContext, MessageEncryptor
+
     gw_client, _, client_obj, _, _ = integration_env
+    sess, skey = _open_protected_session(gw_client)
 
     # 1. Fill outage queue and switch baseline
     client_obj._mock_cloud_handler = lambda msg: {"status": "FAILED", "detail": "Outage"}
+    ctx = MessageContext("sensor_node_01", "telemetry_flow", sess["sensitivity"], sess["policy_version"])
+    env_hex = MessageEncryptor(skey, ctx).encrypt(json.dumps({"reading": "buffered_data"}).encode()).hex()
     gw_client.post(
         "/api/v1/telemetry",
         json={
             "device_id": "sensor_node_01",
             "flow_id": "telemetry_flow",
-            "payload": {"reading": "buffered_data"},
+            "session_id": sess["session_id"],
+            "encrypted_envelope_hex": env_hex,
         },
     )
     assert client_obj.queue_size > 0
